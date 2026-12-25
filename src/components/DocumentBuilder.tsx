@@ -1,0 +1,502 @@
+"use client";
+
+/* eslint-disable react-hooks/set-state-in-effect */
+
+import {
+  ArrowRightLeft,
+  Bot,
+  BookmarkCheck,
+  Download,
+  FileText,
+  Loader2,
+  Maximize2,
+  Plus,
+  Printer,
+  Trash2,
+  X,
+} from "lucide-react";
+import { ChangeEvent, useEffect, useRef, useState } from "react";
+import { DocumentPreview } from "@/components/DocumentPreview";
+import { A4PreviewScaler } from "@/components/A4PreviewScaler";
+import { WhatsAppIcon } from "@/components/WhatsAppIcon";
+import { TrendingTemplates, type TrendingTemplate } from "@/components/TrendingTemplates";
+import { getDictionary } from "@/lib/i18n";
+import { createDefaultDocument } from "@/lib/defaultDocument";
+import {
+  calculateTotals,
+  createDocumentNumber,
+  createId,
+  currencies,
+  getDeviceHash,
+} from "@/lib/utils";
+import { exportDocumentToPdf } from "@/lib/pdf";
+import { createClient } from "@/lib/supabase/client";
+import type {
+  AIParsedDocument,
+  CurrencyCode,
+  DocumentData,
+  DocumentType,
+  Locale,
+  PlanTier,
+  TemplateType,
+} from "@/types/document";
+
+const STORAGE_KEY = "qabdh_document";
+
+export function DocumentBuilder({ locale }: { locale: Locale }) {
+  const t = getDictionary(locale);
+  const [data, setData] = useState<DocumentData>(() =>
+    createDefaultDocument(locale, new Date("2026-01-01T00:00:00Z")),
+  );
+  const [hydrated, setHydrated] = useState(false);
+  const [mobileTab, setMobileTab] = useState<"edit" | "preview">("edit");
+  const [aiPrompt, setAiPrompt] = useState("");
+  const [selectedTemplateId, setSelectedTemplateId] = useState<string>();
+  const [selectedTemplateCategory, setSelectedTemplateCategory] = useState<string>();
+  const [aiLoading, setAiLoading] = useState(false);
+  const [aiError, setAiError] = useState("");
+  const [saveStatus, setSaveStatus] = useState("");
+  const [fullscreen, setFullscreen] = useState(false);
+  const [plan, setPlan] = useState<PlanTier>("free");
+  const previewRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    const saved = localStorage.getItem(STORAGE_KEY);
+    if (saved) {
+      try {
+        setData(JSON.parse(saved) as DocumentData);
+      } catch {
+        localStorage.removeItem(STORAGE_KEY);
+      }
+    } else {
+      setData(createDefaultDocument(locale));
+    }
+    setPlan((localStorage.getItem("qabdh_plan_tier") as PlanTier) === "pro" ? "pro" : "free");
+    async function syncProfile() {
+      const supabase = createClient();
+      if (!supabase) return;
+      const { data: auth } = await supabase.auth.getUser();
+      if (!auth.user) return;
+      const { data: profile } = await supabase
+        .from("profiles")
+        .select("business_name, logo_url, iban, plan_tier")
+        .eq("id", auth.user.id)
+        .maybeSingle();
+      if (profile) {
+        setPlan(profile.plan_tier === "pro" ? "pro" : "free");
+        localStorage.setItem("qabdh_plan_tier", profile.plan_tier);
+        setData((current) => ({
+          ...current,
+          sender: {
+            ...current.sender,
+            name: profile.business_name || current.sender.name,
+            logo: profile.logo_url || current.sender.logo,
+            iban: profile.iban || current.sender.iban,
+          },
+        }));
+      }
+    }
+    syncProfile();
+    setHydrated(true);
+  }, [locale]);
+
+  useEffect(() => {
+    if (hydrated) localStorage.setItem(STORAGE_KEY, JSON.stringify(data));
+  }, [data, hydrated]);
+
+  function updateData<K extends keyof DocumentData>(key: K, value: DocumentData[K]) {
+    setData((current) => ({ ...current, [key]: value }));
+  }
+
+  function updateSender(key: keyof DocumentData["sender"], value: string) {
+    setData((current) => ({ ...current, sender: { ...current.sender, [key]: value } }));
+  }
+
+  function updateClient(key: keyof DocumentData["client"], value: string) {
+    setData((current) => ({ ...current, client: { ...current.client, [key]: value } }));
+  }
+
+  function updateItem(id: string, key: "description" | "quantity" | "unitPrice", value: string | number) {
+    setData((current) => ({
+      ...current,
+      items: current.items.map((item) => (item.id === id ? { ...item, [key]: value } : item)),
+    }));
+  }
+
+  function addItem() {
+    setData((current) => ({
+      ...current,
+      items: [...current.items, { id: createId(), description: "", quantity: 1, unitPrice: 0 }],
+    }));
+  }
+
+  function removeItem(id: string) {
+    setData((current) => ({
+      ...current,
+      items: current.items.filter((item) => item.id !== id),
+    }));
+  }
+
+  function handleLogo(event: ChangeEvent<HTMLInputElement>) {
+    const file = event.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => updateSender("logo", String(reader.result ?? ""));
+    reader.readAsDataURL(file);
+  }
+
+  async function smartFill() {
+    if (!aiPrompt.trim()) return;
+    setAiLoading(true);
+    setAiError("");
+    try {
+      const response = await fetch("/api/ai-fill", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ prompt: aiPrompt, locale }),
+      });
+      if (!response.ok) throw new Error((await response.json()).error ?? "AI unavailable");
+      const parsed = (await response.json()) as AIParsedDocument;
+      setData((current) => ({
+        ...current,
+        type: parsed.documentType ?? current.type,
+        currency: parsed.currency ?? current.currency,
+        client: {
+          ...current.client,
+          name: parsed.clientName ?? current.client.name,
+          company: parsed.clientCompany ?? current.client.company,
+          phone: parsed.clientPhone ?? current.client.phone,
+        },
+        items:
+          parsed.items?.length
+            ? parsed.items.map((item) => ({
+                id: createId(),
+                description: item.description ?? "",
+                quantity: item.quantity ?? 1,
+                unitPrice: item.unitPrice ?? 0,
+              }))
+            : current.items,
+        discount: parsed.discount ?? current.discount,
+        discountType: parsed.discountType ?? current.discountType,
+        vatEnabled: parsed.vatEnabled ?? current.vatEnabled,
+        notes: parsed.notes ?? current.notes,
+        terms: parsed.terms ?? current.terms,
+      }));
+      await fetch("/api/templates/use", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          templateId: selectedTemplateId,
+          categoryKey: selectedTemplateCategory,
+          prompt: aiPrompt,
+        }),
+      });
+    } catch (error) {
+      setAiError(error instanceof Error ? error.message : "AI unavailable");
+    } finally {
+      setAiLoading(false);
+    }
+  }
+
+  function selectTemplate(template: TrendingTemplate) {
+    setSelectedTemplateId(template.id);
+    setSelectedTemplateCategory(template.category_key);
+    setAiPrompt(locale === "ar" ? template.prompt_ar : template.prompt_en);
+  }
+
+  async function downloadPdf() {
+    if (!previewRef.current) return;
+    if (plan === "free") {
+      const supabase = createClient();
+      const { data: auth } = supabase ? await supabase.auth.getUser() : { data: { user: null } };
+      if (!auth.user && localStorage.getItem("qabdh_guest_export")) {
+        setAiError(locale === "ar" ? "استخدمت التحميل المجاني على هذا الجهاز." : "You have used the free export on this device.");
+        return;
+      }
+      try {
+        const deviceHash = await getDeviceHash();
+        const response = await fetch("/api/check-export-limit", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ deviceHash }),
+        });
+        const result = (await response.json()) as {
+          allowed?: boolean;
+          scope?: "guest" | "user" | "pro";
+          reason?: string;
+          error?: string;
+        };
+        if (!response.ok || !result.allowed) {
+          throw new Error(
+            result.error ??
+              (locale === "ar"
+                ? "تم استنفاد الحد المجاني لهذا الشهر."
+                : "The free monthly limit has been reached."),
+          );
+        }
+        if (result.scope === "guest") localStorage.setItem("qabdh_guest_export", "1");
+      } catch (error) {
+        setAiError(error instanceof Error ? error.message : "Export limit check failed");
+        return;
+      }
+    }
+    await exportDocumentToPdf(previewRef.current, data, locale);
+  }
+
+  async function saveDocument() {
+    setSaveStatus("");
+    const supabase = createClient();
+    if (!supabase) {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(data));
+      setSaveStatus(
+        locale === "ar"
+          ? "تم حفظ مسودتك على جهازك — سجّل الدخول لحفظها في السحابة"
+          : "Your draft was saved on this device — sign in to save it to the cloud.",
+      );
+      window.dispatchEvent(new Event("qabdh-open-auth"));
+      return;
+    }
+    const { data: auth } = await supabase.auth.getUser();
+    if (!auth.user) {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(data));
+      setSaveStatus(
+        locale === "ar"
+          ? "تم حفظ مسودتك على جهازك — سجّل الدخول لحفظها في السحابة"
+          : "Your draft was saved on this device — sign in to save it to the cloud.",
+      );
+      window.dispatchEvent(new Event("qabdh-open-auth"));
+      return;
+    }
+    const totals = calculateTotals(data);
+    const { error } = await supabase.from("documents").insert({
+      user_id: auth.user.id,
+      doc_type: data.type,
+      doc_number: data.number,
+      client_data: data.client,
+      items: data.items,
+      subtotal: totals.subtotal,
+      vat_amount: totals.vatAmount,
+      total: totals.total,
+      currency: data.currency,
+      status: "draft",
+    });
+    setSaveStatus(
+      error
+        ? error.message
+        : locale === "ar"
+          ? "تم حفظ المستند في حسابك بنجاح!"
+          : "Document saved to the cloud.",
+    );
+  }
+
+  function shareWhatsApp() {
+    const totals = calculateTotals(data);
+    const type = data.type === "quotation" ? t.quotation : data.type === "receipt" ? t.receipt : t.invoice;
+    const payment = [data.sender.iban, data.sender.payment].filter(Boolean).join(" · ");
+    const siteUrl = process.env.NEXT_PUBLIC_SITE_URL ?? "https://qabdh.vercel.app";
+    const message = [
+      `${type} · ${data.number}`,
+      `${locale === "ar" ? "العميل" : "Client"}: ${data.client.name}`,
+      `${t.total}: ${totals.total.toFixed(2)} ${currencies[data.currency].symbol}`,
+      payment ? `${locale === "ar" ? "بيانات الدفع" : "Payment"}: ${payment}` : "",
+      `${locale === "ar" ? "عرض المستند" : "View document"}: ${siteUrl}`,
+    ].filter(Boolean).join("\n");
+    const phone = data.client.phone.replace(/\D/g, "");
+    const destination = phone
+      ? `https://api.whatsapp.com/send?phone=${phone}`
+      : "https://api.whatsapp.com/send";
+    window.open(`${destination}?text=${encodeURIComponent(message)}`, "_blank", "noopener,noreferrer");
+  }
+
+  function convertToInvoice() {
+    setData((current) => ({
+      ...current,
+      type: "invoice",
+      number: createDocumentNumber(),
+    }));
+  }
+
+  function generateNumber() {
+    updateData("number", createDocumentNumber());
+  }
+
+  const inputClass = "field-input";
+
+  return (
+    <section id="builder" className="mx-auto max-w-[1500px] px-3 py-12 sm:px-6 lg:px-8">
+      <div className="mb-8 text-center">
+        <p className="section-eyebrow">{t.heroEyebrow}</p>
+        <h2 className="section-title">{t.builderTitle}</h2>
+      </div>
+      <TrendingTemplates locale={locale} onSelect={selectTemplate} />
+
+      <div className="ai-bar">
+        <Bot className="text-emerald-600" size={22} />
+        <div className="flex-1">
+          <p className="text-sm font-bold">{t.aiTitle}</p>
+          <input
+            value={aiPrompt}
+            onChange={(e) => setAiPrompt(e.target.value)}
+            onKeyDown={(e) => e.key === "Enter" && smartFill()}
+            placeholder={t.aiPlaceholder}
+            className="mt-1 w-full bg-transparent text-sm outline-none"
+          />
+        </div>
+        <button onClick={smartFill} disabled={aiLoading} className="primary-button shrink-0">
+          {aiLoading ? <Loader2 className="animate-spin" size={17} /> : <Bot size={17} />}
+          <span className="hidden sm:inline">{aiLoading ? t.aiThinking : t.aiButton}</span>
+        </button>
+      </div>
+      {aiError && <p className="mt-3 rounded-xl bg-red-50 px-4 py-3 text-sm text-red-700 dark:bg-red-950 dark:text-red-200">{aiError}</p>}
+
+      <div className="mt-6 flex rounded-2xl bg-slate-100 p-1 lg:hidden dark:bg-slate-800">
+        <button onClick={() => setMobileTab("edit")} className={`tab-button ${mobileTab === "edit" ? "active" : ""}`}>{t.editTab}</button>
+        <button onClick={() => setMobileTab("preview")} className={`tab-button ${mobileTab === "preview" ? "active" : ""}`}>{t.previewTab}</button>
+      </div>
+
+      <div className="mt-6 grid gap-6 lg:grid-cols-[minmax(420px,0.82fr)_minmax(560px,1.18fr)]">
+        <div className={`builder-panel ${mobileTab === "preview" ? "hidden lg:block" : ""}`}>
+          <div className="document-type-grid">
+            {(["quotation", "receipt", "invoice"] as DocumentType[]).map((type) => (
+              <button
+                key={type}
+                onClick={() => updateData("type", type)}
+                className={`type-button ${data.type === type ? "active" : ""}`}
+              >
+                <FileText size={17} />
+                {type === "quotation" ? t.quotation : type === "receipt" ? t.receipt : t.invoice}
+              </button>
+            ))}
+          </div>
+
+          <FormSection title={t.sender}>
+            <div className="grid gap-3 sm:grid-cols-2">
+              <label className="field"><span>{t.businessName}</span><input value={data.sender.name} onChange={(e) => updateSender("name", e.target.value)} className={inputClass} /></label>
+              <label className="field"><span>{t.phone}</span><input value={data.sender.phone} onChange={(e) => updateSender("phone", e.target.value)} className={inputClass} /></label>
+              <label className="field"><span>{t.email}</span><input type="email" value={data.sender.email} onChange={(e) => updateSender("email", e.target.value)} className={inputClass} /></label>
+              <label className="field"><span>{t.city}</span><input value={data.sender.city} onChange={(e) => updateSender("city", e.target.value)} className={inputClass} /></label>
+              <label className="field"><span>{t.iban}</span><input value={data.sender.iban} onChange={(e) => updateSender("iban", e.target.value)} className={inputClass} /></label>
+              <label className="field"><span>{t.bank}</span><input value={data.sender.bank} onChange={(e) => updateSender("bank", e.target.value)} className={inputClass} /></label>
+              <label className="field sm:col-span-2"><span>{t.payment}</span><input value={data.sender.payment} onChange={(e) => updateSender("payment", e.target.value)} className={inputClass} /></label>
+              <label className="field sm:col-span-2"><span>{locale === "ar" ? "شعار النشاط" : "Business logo"}</span><input type="file" accept="image/*" onChange={handleLogo} className="file-input" /></label>
+            </div>
+          </FormSection>
+
+          <FormSection title={t.client}>
+            <div className="grid gap-3 sm:grid-cols-2">
+              <label className="field"><span>{t.clientName}</span><input value={data.client.name} onChange={(e) => updateClient("name", e.target.value)} className={inputClass} /></label>
+              <label className="field"><span>{t.clientCompany}</span><input value={data.client.company} onChange={(e) => updateClient("company", e.target.value)} className={inputClass} /></label>
+              <label className="field"><span>{t.phone}</span><input value={data.client.phone} onChange={(e) => updateClient("phone", e.target.value)} className={inputClass} /></label>
+              <label className="field"><span>{t.email}</span><input type="email" value={data.client.email} onChange={(e) => updateClient("email", e.target.value)} className={inputClass} /></label>
+            </div>
+          </FormSection>
+
+          <FormSection title={t.metadata}>
+            <div className="grid gap-3 sm:grid-cols-2">
+              <label className="field"><span>{t.documentNumber}</span><div className="flex gap-2"><input value={data.number} onChange={(e) => updateData("number", e.target.value)} className={inputClass} /><button onClick={generateNumber} className="secondary-button">↻</button></div></label>
+              <label className="field"><span>{t.currency}</span><select value={data.currency} onChange={(e) => updateData("currency", e.target.value as CurrencyCode)} className={inputClass}>{Object.keys(currencies).map((code) => <option key={code} value={code}>{code} · {currencies[code as CurrencyCode].symbol}</option>)}</select></label>
+              <label className="field"><span>{t.issueDate}</span><input type="date" value={data.issueDate} onChange={(e) => updateData("issueDate", e.target.value)} className={inputClass} /></label>
+              <label className="field"><span>{data.type === "invoice" ? t.dueDate : t.validUntil}</span><input type="date" value={data.dueDate} onChange={(e) => updateData("dueDate", e.target.value)} className={inputClass} /></label>
+            </div>
+          </FormSection>
+
+          <FormSection title={t.items}>
+            <div className="space-y-3">
+              {data.items.map((item) => (
+                <div key={item.id} className="item-card">
+                  <input value={item.description} onChange={(e) => updateItem(item.id, "description", e.target.value)} placeholder={t.description} className={`${inputClass} sm:col-span-2`} />
+                  <input type="number" min="0" value={item.quantity} onChange={(e) => updateItem(item.id, "quantity", Number(e.target.value))} placeholder={t.quantity} className={inputClass} />
+                  <input type="number" min="0" value={item.unitPrice} onChange={(e) => updateItem(item.id, "unitPrice", Number(e.target.value))} placeholder={t.unitPrice} className={inputClass} />
+                  <button onClick={() => removeItem(item.id)} className="icon-button text-red-500" aria-label="Remove"><Trash2 size={17} /></button>
+                </div>
+              ))}
+              <button onClick={addItem} className="secondary-button w-full justify-center"><Plus size={17} />{t.addItem}</button>
+            </div>
+          </FormSection>
+
+          <FormSection title={t.total}>
+            <div className="grid gap-3 sm:grid-cols-2">
+              <label className="field"><span>{t.discount}</span><div className="flex gap-2"><input type="number" min="0" value={data.discount} onChange={(e) => updateData("discount", Number(e.target.value))} className={inputClass} /><select value={data.discountType} onChange={(e) => updateData("discountType", e.target.value as "fixed" | "percent")} className={`${inputClass} w-24`}><option value="fixed">{currencies[data.currency].symbol}</option><option value="percent">%</option></select></div></label>
+              <label className="field"><span>{t.vat}</span><div className="flex items-center gap-3"><input type="checkbox" checked={data.vatEnabled} onChange={(e) => updateData("vatEnabled", e.target.checked)} /><select disabled={!data.vatEnabled} value={data.vatRate} onChange={(e) => updateData("vatRate", Number(e.target.value))} className={inputClass}><option value="0">0%</option><option value="15">15%</option></select></div></label>
+            </div>
+          </FormSection>
+
+          <FormSection title={t.terms}>
+            <div className="grid gap-3">
+              <label className="field"><span>{t.notes}</span><textarea value={data.notes} onChange={(e) => updateData("notes", e.target.value)} className={`${inputClass} min-h-20`} /></label>
+              <label className="field"><span>{t.terms}</span><textarea value={data.terms} onChange={(e) => updateData("terms", e.target.value)} className={`${inputClass} min-h-24`} /></label>
+            </div>
+          </FormSection>
+
+          <FormSection title={t.template}>
+            <div className="template-grid">
+              {(["emerald", "classic", "executive"] as TemplateType[]).map((template) => (
+                <button key={template} onClick={() => updateData("template", template)} className={`template-button ${data.template === template ? "active" : ""}`}>
+                  <span className={`template-swatch ${template}`} />
+                  {template === "emerald" ? t.modern : template === "classic" ? t.classic : t.executive}
+                </button>
+              ))}
+            </div>
+            <label className="field mt-4"><span>{t.accent}</span><input type="color" value={data.accent} onChange={(e) => updateData("accent", e.target.value)} className="h-12 w-full rounded-xl" /></label>
+          </FormSection>
+        </div>
+
+        <div className={`preview-panel ${mobileTab === "edit" ? "hidden lg:flex" : "flex"}`}>
+          <div className="preview-toolbar">
+            <span className="text-sm font-bold">{t.previewTab}</span>
+            <div className="preview-toolbar-actions grid grid-cols-2 gap-2 md:flex md:flex-wrap">
+              <button onClick={saveDocument} className="secondary-button whitespace-nowrap"><BookmarkCheck className="h-4 w-4 shrink-0" />{t.save}</button>
+              <button onClick={downloadPdf} className="primary-button whitespace-nowrap"><Download className="h-4 w-4 shrink-0" />{t.download}</button>
+              <button onClick={() => window.print()} className="secondary-button whitespace-nowrap"><Printer className="h-4 w-4 shrink-0" />{t.print}</button>
+              <button onClick={shareWhatsApp} className="secondary-button whitespace-nowrap"><WhatsAppIcon />{t.whatsapp}</button>
+              {data.type === "quotation" && (
+                <button onClick={convertToInvoice} className="secondary-button whitespace-nowrap">
+                  <ArrowRightLeft className="h-4 w-4 shrink-0" />
+                  {locale === "ar" ? "تحويل إلى فاتورة" : "Convert to Invoice"}
+                </button>
+              )}
+              <button onClick={() => setFullscreen(true)} className="secondary-button whitespace-nowrap lg:hidden">
+                <Maximize2 className="h-4 w-4 shrink-0" />
+                {locale === "ar" ? "تكبير المعاينة" : "Full-Screen Preview"}
+              </button>
+            </div>
+          </div>
+          <div className="preview-stage">
+            <A4PreviewScaler>
+              <DocumentPreview data={data} locale={locale} plan={plan} />
+            </A4PreviewScaler>
+          </div>
+        </div>
+      </div>
+      {saveStatus && <p className="mt-3 text-center text-sm text-emerald-700 dark:text-emerald-300">{saveStatus}</p>}
+      <p className="mt-4 text-center text-xs text-slate-500">{t.exportLimit}</p>
+      <div className="fixed left-[-10000px] top-0">
+        <DocumentPreview ref={previewRef} id="document-preview-export" data={data} locale={locale} plan={plan} />
+      </div>
+      {fullscreen && (
+        <div className="fixed inset-0 z-50 overflow-auto bg-slate-950/95 p-3 lg:hidden" role="dialog" aria-modal="true">
+          <div className="sticky top-0 z-10 mb-3 flex justify-end">
+            <button onClick={() => setFullscreen(false)} className="icon-button bg-white text-slate-900">
+              <X size={20} />
+            </button>
+          </div>
+          <div className="flex justify-center">
+            <A4PreviewScaler>
+              <DocumentPreview id="document-preview-fullscreen" data={data} locale={locale} plan={plan} />
+            </A4PreviewScaler>
+          </div>
+        </div>
+      )}
+    </section>
+  );
+}
+
+function FormSection({ title, children }: { title: string; children: React.ReactNode }) {
+  return (
+    <section className="form-section">
+      <h3>{title}</h3>
+      {children}
+    </section>
+  );
+}
+

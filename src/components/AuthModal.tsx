@@ -56,14 +56,21 @@ export function AuthModal({
 
       if (error) {
         const redirectError = /redirect.*(not allowed|allow list)/i.test(error.message);
+        const rateLimitError = /rate.?limit/i.test(error.message);
         setStatus({
           kind: "error",
           message:
             locale === "ar"
               ? redirectError
                 ? "رابط العودة غير مسموح في إعدادات تسجيل الدخول. تواصل مع الدعم."
-                : `تعذر إرسال رابط الدخول: ${error.message}`
-              : `Could not send the sign-in link: ${error.message}`,
+                : rateLimitError
+                  ? "وصلنا الحد المؤقت لرسائل الدخول. انتظر قليلاً ثم حاول مرة أخرى."
+                  : `تعذر إرسال رابط الدخول: ${error.message}`
+              : redirectError
+                ? "The sign-in redirect URL is not allowed. Please contact support."
+                : rateLimitError
+                  ? "The temporary email sending limit was reached. Please wait a while and try again."
+                  : `Could not send the sign-in link: ${error.message}`,
         });
         return;
       }

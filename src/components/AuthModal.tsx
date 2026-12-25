@@ -2,9 +2,13 @@
 
 import { Mail, X } from "lucide-react";
 import { FormEvent, useState } from "react";
-import { useRouter } from "next/navigation";
-import { createClient, isSupabaseConfigured } from "@/lib/supabase/client";
+import { createClient } from "@/lib/supabase/client";
 import type { Locale } from "@/types/document";
+
+type AuthStatus = {
+  kind: "success" | "error";
+  message: string;
+};
 
 export function AuthModal({
   open,
@@ -16,66 +20,75 @@ export function AuthModal({
   locale: Locale;
 }) {
   const [email, setEmail] = useState("");
-  const [status, setStatus] = useState("");
+  const [status, setStatus] = useState<AuthStatus | null>(null);
   const [loading, setLoading] = useState(false);
-  const router = useRouter();
-  const [otpSent, setOtpSent] = useState(false);
-  const [otp, setOtp] = useState("");
   if (!open) return null;
 
   async function submit(event: FormEvent) {
     event.preventDefault();
     setLoading(true);
-    setStatus("");
-    if (!isSupabaseConfigured()) {
-      setStatus(locale === "ar" ? "خدمة الدخول غير مُعدة بعد." : "Authentication is not configured.");
-      setLoading(false);
-      return;
-    }
-    const supabase = createClient();
-    const { error } = await supabase!.auth.signInWithOtp({
-      email,
-      options: {
-        emailRedirectTo: `${window.location.origin}/auth/callback`,
-        shouldCreateUser: true,
-      },
-    });
-    setStatus(
-      error
-        ? error.message
-        : locale === "ar"
-          ? "تم إرسال رابط ورمز تحقق من 6 أرقام إلى بريدك."
-          : "A sign-in link and 6-digit code were sent to your email.",
-    );
-    if (!error) setOtpSent(true);
-    setLoading(false);
-  }
+    setStatus(null);
 
-  async function verifyCode(event: FormEvent) {
-    event.preventDefault();
-    if (!/^\d{6}$/.test(otp)) {
-      setStatus(locale === "ar" ? "اكتب رمز التحقق المكوّن من 6 أرقام." : "Enter the 6-digit verification code.");
-      return;
-    }
-    setLoading(true);
-    setStatus("");
-    const supabase = createClient();
-    if (!supabase) {
-      setStatus(locale === "ar" ? "خدمة الدخول غير مُعدة بعد." : "Authentication is not configured.");
+    try {
+      const supabase = createClient();
+      if (!supabase) {
+        setStatus({
+          kind: "error",
+          message: locale === "ar" ? "خدمة الدخول غير مُعدة بعد." : "Authentication is not configured.",
+        });
+        return;
+      }
+
+      const hostname = window.location.hostname.toLowerCase();
+      const isLocalhost = hostname === "localhost" || hostname === "127.0.0.1" || hostname === "::1";
+      const origin = isLocalhost ? "https://qabdh.vercel.app" : window.location.origin;
+      const callbackUrl = new URL("/auth/callback", origin);
+      if (locale === "en") callbackUrl.searchParams.set("locale", "en");
+
+      const normalizedEmail = email.trim().toLowerCase();
+      const { error } = await supabase.auth.signInWithOtp({
+        email: normalizedEmail,
+        options: {
+          emailRedirectTo: callbackUrl.toString(),
+          shouldCreateUser: true,
+        },
+      });
+
+      if (error) {
+        const redirectError = /redirect.*(not allowed|allow list)/i.test(error.message);
+        setStatus({
+          kind: "error",
+          message:
+            locale === "ar"
+              ? redirectError
+                ? "رابط العودة غير مسموح في إعدادات تسجيل الدخول. تواصل مع الدعم."
+                : `تعذر إرسال رابط الدخول: ${error.message}`
+              : `Could not send the sign-in link: ${error.message}`,
+        });
+        return;
+      }
+
+      setEmail(normalizedEmail);
+      setStatus({
+        kind: "success",
+        message:
+          locale === "ar"
+            ? "أرسلنا رابط الدخول إلى بريدك. افتح الرسالة واضغط «تسجيل الدخول»؛ سيعيدك الرابط إلى قَـبْـض."
+            : "We sent a sign-in link to your email. Open the message and select “Sign in” to return to Qabdh.",
+      });
+    } catch (error) {
+      setStatus({
+        kind: "error",
+        message:
+          error instanceof Error
+            ? error.message
+            : locale === "ar"
+              ? "تعذر الاتصال بخدمة الدخول. حاول مرة أخرى."
+              : "Could not reach the authentication service. Please try again.",
+      });
+    } finally {
       setLoading(false);
-      return;
     }
-    const { error } = await supabase.auth.verifyOtp({
-      email,
-      token: otp,
-      type: "email",
-    });
-    if (error) {
-      setStatus(error.message);
-      setLoading(false);
-      return;
-    }
-    router.push("/dashboard");
   }
 
   return (
@@ -85,7 +98,7 @@ export function AuthModal({
           <div>
             <h2 className="text-xl font-bold">{locale === "ar" ? "دخول آمن" : "Secure sign in"}</h2>
             <p className="mt-1 text-sm text-slate-500">
-              {locale === "ar" ? "رابط سحري بدون كلمة مرور" : "Passwordless magic link"}
+              {locale === "ar" ? "رابط آمن يصلك على بريدك الإلكتروني" : "A secure link sent to your email"}
             </p>
           </div>
           <button onClick={onClose} className="icon-button" aria-label="Close"><X size={18} /></button>
@@ -94,34 +107,34 @@ export function AuthModal({
           <label className="field-label" htmlFor="auth-email">{locale === "ar" ? "البريد الإلكتروني" : "Email"}</label>
           <div className="relative mt-2">
             <Mail className="absolute start-3 top-3.5 text-slate-400" size={18} />
-            <input id="auth-email" type="email" required value={email} onChange={(e) => setEmail(e.target.value)} className="field-input ps-10" />
+            <input
+              id="auth-email"
+              type="email"
+              autoComplete="email"
+              autoCapitalize="none"
+              dir="ltr"
+              required
+              value={email}
+              onChange={(event) => setEmail(event.target.value)}
+              className="field-input ps-10"
+            />
           </div>
-          <button disabled={loading} className="primary-button mt-4 w-full justify-center">
-            {loading ? "..." : locale === "ar" ? "إرسال رابط الدخول" : "Send sign-in link"}
+          <button type="submit" disabled={loading} className="primary-button mt-4 w-full justify-center">
+            {loading ? (locale === "ar" ? "جارٍ الإرسال..." : "Sending...") : locale === "ar" ? "إرسال رابط الدخول" : "Send sign-in link"}
           </button>
         </form>
-        {otpSent && (
-          <form onSubmit={verifyCode} className="mt-5 border-t border-slate-200 pt-5 dark:border-slate-700">
-            <label className="field-label" htmlFor="auth-otp">
-              {locale === "ar" ? "رمز التحقق من 6 أرقام" : "6-digit verification code"}
-            </label>
-            <input
-              id="auth-otp"
-              inputMode="numeric"
-              pattern="[0-9]{6}"
-              maxLength={6}
-              required
-              value={otp}
-              onChange={(event) => setOtp(event.target.value.replace(/\D/g, "").slice(0, 6))}
-              className="field-input mt-2 text-center text-lg tracking-[0.35em]"
-              placeholder="000000"
-            />
-            <button disabled={loading} className="primary-button mt-3 w-full justify-center">
-              {loading ? "..." : locale === "ar" ? "تأكيد الرمز" : "Verify code"}
-            </button>
-          </form>
+        {status && (
+          <p
+            role={status.kind === "error" ? "alert" : "status"}
+            className={`mt-4 rounded-xl p-3 text-sm ${
+              status.kind === "error"
+                ? "bg-red-50 text-red-800 dark:bg-red-950 dark:text-red-200"
+                : "bg-emerald-50 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-200"
+            }`}
+          >
+            {status.message}
+          </p>
         )}
-        {status && <p className="mt-4 rounded-xl bg-emerald-50 p-3 text-sm text-emerald-800 dark:bg-emerald-950 dark:text-emerald-200">{status}</p>}
       </div>
     </div>
   );

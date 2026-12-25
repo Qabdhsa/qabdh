@@ -61,6 +61,11 @@ button { cursor: pointer; }
 .icon-button:hover { background: #f1f5f9; color: #059669; }
 .dark .icon-button { color: #cbd5e1; }
 .dark .icon-button:hover { background: #1e293b; color: #34d399; }
+@media (min-width: 768px) {
+  .icon-button.md\:hidden {
+    display: none !important;
+  }
+}
 .primary-button, .secondary-button {
   display: inline-flex;
   align-items: center;

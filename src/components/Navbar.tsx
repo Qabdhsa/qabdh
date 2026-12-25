@@ -16,6 +16,10 @@ export function Navbar({ locale }: { locale: Locale }) {
   const [open, setOpen] = useState(false);
   const [authOpen, setAuthOpen] = useState(false);
   const [dark, setDark] = useState(false);
+  const [authUserId, setAuthUserId] = useState<string | null>(null);
+  const [authReady, setAuthReady] = useState(false);
+  const [signingOut, setSigningOut] = useState(false);
+  const [signOutError, setSignOutError] = useState("");
   const [subscription, setSubscription] = useState<{
     plan_tier: "free" | "pro";
     monthly_docs_count: number;
@@ -37,41 +41,89 @@ export function Navbar({ locale }: { locale: Locale }) {
   }, []);
 
   useEffect(() => {
-    if (!isSupabaseConfigured()) return;
-    const supabase = createClient();
-    if (!supabase) return;
-    let active = true;
-
-    async function loadProfile(userId: string) {
-      const [profileResult, pricingResult] = await Promise.all([
-        supabase!.from("profiles")
-          .select("plan_tier, monthly_docs_count, usage_month, subscription_end_date")
-          .eq("id", userId)
-          .maybeSingle(),
-        supabase!.from("site_settings").select("value").eq("key", "pricing").maybeSingle(),
-      ]);
-      if (pricingResult.error) console.error("Could not load published pricing limits", pricingResult.error);
-      const pricing = pricingResult.data?.value as { freeMonthlyExports?: unknown } | null;
-      if (typeof pricing?.freeMonthlyExports === "number" && Number.isInteger(pricing.freeMonthlyExports) && pricing.freeMonthlyExports >= 0) {
-        setFreeLimit(pricing.freeMonthlyExports);
-      }
-      if (profileResult.error) console.error("Could not load navbar subscription", profileResult.error);
-      if (active) setSubscription(profileResult.data as typeof subscription);
+    if (!isSupabaseConfigured()) {
+      setAuthReady(true);
+      return;
     }
+    const supabase = createClient();
+    if (!supabase) {
+      setAuthReady(true);
+      return;
+    }
+    let active = true;
+    let authEventReceived = false;
 
-    supabase.auth.getUser().then(({ data }) => {
-      if (data.user) loadProfile(data.user.id);
-      else if (active) setSubscription(null);
-    });
+    const updateAuthUser = (userId: string | null) => {
+      authEventReceived = true;
+      if (!active) return;
+      setAuthUserId(userId);
+      setAuthReady(true);
+      if (!userId) setSubscription(null);
+    };
+
     const { data: listener } = supabase.auth.onAuthStateChange((_event, session) => {
-      if (session?.user) loadProfile(session.user.id);
-      else if (active) setSubscription(null);
+      updateAuthUser(session?.user.id ?? null);
     });
+
+    void supabase.auth.getUser().then(({ data, error }) => {
+      if (error) console.error("Could not verify navbar auth state", error);
+      if (active && !authEventReceived) {
+        setAuthUserId(data.user?.id ?? null);
+        setAuthReady(true);
+      }
+    }).catch((error: unknown) => {
+      console.error("Could not load navbar auth state", error);
+      if (active && !authEventReceived) setAuthReady(true);
+    });
+
     return () => {
       active = false;
       listener.subscription.unsubscribe();
     };
   }, []);
+
+  useEffect(() => {
+    if (!authUserId) {
+      setSubscription(null);
+      return;
+    }
+    const maybeSupabase = createClient();
+    if (!maybeSupabase) {
+      setSubscription(null);
+      return;
+    }
+    const supabase = maybeSupabase;
+    let active = true;
+
+    async function loadProfile() {
+      const [profileResult, pricingResult] = await Promise.all([
+        supabase.from("profiles")
+          .select("plan_tier, monthly_docs_count, usage_month, subscription_end_date")
+          .eq("id", authUserId)
+          .maybeSingle(),
+        supabase.from("site_settings").select("value").eq("key", "pricing").maybeSingle(),
+      ]);
+      if (pricingResult.error) console.error("Could not load published pricing limits", pricingResult.error);
+      const pricing = pricingResult.data?.value as { freeMonthlyExports?: unknown } | null;
+      if (typeof pricing?.freeMonthlyExports === "number" && Number.isInteger(pricing.freeMonthlyExports) && pricing.freeMonthlyExports >= 0 && active) {
+        setFreeLimit(pricing.freeMonthlyExports);
+      }
+      if (profileResult.error) {
+        console.error("Could not load navbar subscription", profileResult.error);
+        if (active) setSubscription(null);
+        return;
+      }
+      if (active) setSubscription(profileResult.data as typeof subscription);
+    }
+
+    void loadProfile().catch((error: unknown) => {
+      console.error("Could not load navbar profile", error);
+      if (active) setSubscription(null);
+    });
+    return () => {
+      active = false;
+    };
+  }, [authUserId]);
 
   useEffect(() => {
     const openAuth = () => setAuthOpen(true);
@@ -84,6 +136,27 @@ export function Navbar({ locale }: { locale: Locale }) {
     setDark(value);
     document.documentElement.classList.toggle("dark", value);
     localStorage.setItem("qabdh_theme", value ? "dark" : "light");
+  }
+
+  async function handleSignOut() {
+    const supabase = createClient();
+    if (!supabase) return;
+    setSigningOut(true);
+    setSignOutError("");
+    try {
+      const { error } = await supabase.auth.signOut();
+      if (error) {
+        console.error("Could not sign out", error);
+        setSignOutError(locale === "ar" ? "تعذر تسجيل الخروج. حاول مرة أخرى." : "Could not sign out. Please try again.");
+        return;
+      }
+      setOpen(false);
+    } catch (error) {
+      console.error("Could not sign out", error);
+      setSignOutError(locale === "ar" ? "تعذر تسجيل الخروج. حاول مرة أخرى." : "Could not sign out. Please try again.");
+    } finally {
+      setSigningOut(false);
+    }
   }
 
   const prefix = locale === "en" ? "/en" : "";
@@ -105,14 +178,14 @@ export function Navbar({ locale }: { locale: Locale }) {
           <div className="flex items-center gap-2">
             <Link
               href={locale === "ar" ? "/en" : "/"}
-              className="rounded-xl border border-slate-200 px-3 py-2 text-xs font-bold dark:border-slate-700"
+              className="rounded-xl border border-slate-200 px-3 py-2 text-xs font-bold text-slate-700 dark:border-slate-700 dark:text-slate-200"
             >
               {locale === "ar" ? "English" : "العربية"}
             </Link>
             <button onClick={toggleTheme} className="icon-button" aria-label="Toggle theme">
               {dark ? <Sun size={18} /> : <Moon size={18} />}
             </button>
-            {subscription ? (
+            {authReady && authUserId && subscription && (
               <Link
                 href={`${prefix}/pricing`}
                 className="subscription-pill hidden items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-bold text-emerald-800 dark:border-emerald-900 dark:bg-emerald-950 dark:text-emerald-200 sm:flex"
@@ -125,10 +198,21 @@ export function Navbar({ locale }: { locale: Locale }) {
                     : `${usageCount}/${freeLimit}`}
                 </span>
               </Link>
-            ) : (
-              <button onClick={() => setAuthOpen(true)} className="primary-button hidden sm:inline-flex">
-                {t.login}
-              </button>
+            )}
+            {authReady && (
+              authUserId ? (
+                <button
+                  onClick={handleSignOut}
+                  disabled={signingOut}
+                  className="secondary-button hidden sm:inline-flex"
+                >
+                  {signingOut ? (locale === "ar" ? "جارٍ الخروج..." : "Signing out...") : locale === "ar" ? "تسجيل الخروج" : "Sign out"}
+                </button>
+              ) : (
+                <button onClick={() => setAuthOpen(true)} className="primary-button hidden sm:inline-flex">
+                  {t.login}
+                </button>
+              )
             )}
             <button onClick={() => setOpen(!open)} className="icon-button md:hidden" aria-label="Menu">
               {open ? <X size={20} /> : <Menu size={20} />}
@@ -136,11 +220,11 @@ export function Navbar({ locale }: { locale: Locale }) {
           </div>
         </div>
         {open && (
-          <div className="border-t border-slate-200 px-4 py-4 md:hidden dark:border-slate-800">
+          <div className="border-t border-slate-200 bg-white px-4 py-4 md:hidden dark:border-slate-800 dark:bg-slate-950">
             <div className="flex flex-col gap-3">
-              <a href={`${prefix}/#builder`} onClick={() => setOpen(false)}>{t.navBuilder}</a>
-              <Link href={`${prefix}/pricing`}>{t.navPricing}</Link>
-              <Link href={`${prefix}/dashboard`}>{t.navDashboard}</Link>
+              <a href={`${prefix}/#builder`} onClick={() => setOpen(false)} className="nav-link">{t.navBuilder}</a>
+              <Link href={`${prefix}/pricing`} onClick={() => setOpen(false)} className="nav-link">{t.navPricing}</Link>
+              <Link href={`${prefix}/dashboard`} onClick={() => setOpen(false)} className="nav-link">{t.navDashboard}</Link>
               {subscription && (
                 <Link href={`${prefix}/pricing`} className="rounded-xl bg-emerald-50 p-3 text-sm font-bold text-emerald-800 dark:bg-emerald-950 dark:text-emerald-200">
                   {isPro ? "احترافي • PRO 👑" : "مجاني • FREE"} · {isPro ? "فواتير بلا حدود" : `${usageCount}/${freeLimit}`}
@@ -152,11 +236,26 @@ export function Navbar({ locale }: { locale: Locale }) {
                   )}
                 </Link>
               )}
-              <button onClick={() => setAuthOpen(true)} className="primary-button">{t.login}</button>
+              {authReady && (
+                authUserId ? (
+                  <button
+                    onClick={handleSignOut}
+                    disabled={signingOut}
+                    className="secondary-button justify-center"
+                  >
+                    {signingOut ? (locale === "ar" ? "جارٍ الخروج..." : "Signing out...") : locale === "ar" ? "تسجيل الخروج" : "Sign out"}
+                  </button>
+                ) : (
+                  <button onClick={() => { setAuthOpen(true); setOpen(false); }} className="primary-button justify-center">
+                    {t.login}
+                  </button>
+                )
+              )}
             </div>
           </div>
         )}
       </header>
+      {signOutError && <p role="alert" className="border-b border-red-200 bg-red-50 px-4 py-2 text-center text-sm text-red-800 dark:border-red-900 dark:bg-red-950 dark:text-red-200">{signOutError}</p>}
       <AuthModal open={authOpen} onClose={() => setAuthOpen(false)} locale={locale} />
     </>
   );

@@ -1,4 +1,5 @@
 import { redirect } from "next/navigation";
+import { connection } from "next/server";
 import { createClient } from "@supabase/supabase-js";
 import {
   AdminClient,
@@ -15,6 +16,7 @@ import { createServerSupabase } from "@/lib/supabase/server";
 export const instant = false;
 
 export default async function AdminPage() {
+  await connection();
   const supabase = await createServerSupabase();
   if (!supabase) redirect("/");
   const { data: auth } = await supabase.auth.getUser();

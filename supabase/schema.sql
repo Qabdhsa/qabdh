@@ -137,8 +137,10 @@ alter table public.expenses enable row level security;
 
 grant usage on schema public to anon, authenticated, service_role;
 grant select, insert, update, delete on public.profiles to authenticated;
+grant select, update on public.profiles to service_role;
 grant select, insert, update, delete on public.clients to authenticated;
 grant select, insert, update, delete on public.documents to authenticated;
+grant select on public.documents to service_role;
 grant select on public.popular_templates to anon, authenticated;
 grant select, insert, update, delete on public.popular_templates to service_role;
 grant select, insert, update, delete on public.device_limits to service_role;

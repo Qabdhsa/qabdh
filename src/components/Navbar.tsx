@@ -65,10 +65,10 @@ export function Navbar({ locale }: { locale: Locale }) {
       updateAuthUser(session?.user.id ?? null);
     });
 
-    void supabase.auth.getUser().then(({ data, error }) => {
-      if (error) console.error("Could not verify navbar auth state", error);
+    void supabase.auth.getSession().then(({ data, error }) => {
+      if (error) console.error("Could not load navbar session", error);
       if (active && !authEventReceived) {
-        setAuthUserId(data.user?.id ?? null);
+        setAuthUserId(data.session?.user.id ?? null);
         setAuthReady(true);
       }
     }).catch((error: unknown) => {

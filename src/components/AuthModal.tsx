@@ -64,12 +64,12 @@ export function AuthModal({
               ? redirectError
                 ? "رابط العودة غير مسموح في إعدادات تسجيل الدخول. تواصل مع الدعم."
                 : rateLimitError
-                  ? "وصلنا الحد المؤقت لرسائل الدخول. انتظر قليلاً ثم حاول مرة أخرى."
+                  ? "ما قدرنا نرسل لك رابط الدخول الآن. جرّب مرة ثانية لاحقاً."
                   : `تعذر إرسال رابط الدخول: ${error.message}`
               : redirectError
                 ? "The sign-in redirect URL is not allowed. Please contact support."
                 : rateLimitError
-                  ? "The temporary email sending limit was reached. Please wait a while and try again."
+                  ? "We couldn't send your sign-in link just now. Please try again later."
                   : `Could not send the sign-in link: ${error.message}`,
         });
         return;

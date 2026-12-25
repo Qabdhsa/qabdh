@@ -43,7 +43,7 @@ import type {
 
 const STORAGE_KEY = "qabdh_document";
 
-export function DocumentBuilder({ locale }: { locale: Locale }) {
+export function DocumentBuilder({ locale, aiEnabled = true, freeMonthlyExports = 3 }: { locale: Locale; aiEnabled?: boolean; freeMonthlyExports?: number }) {
   const t = getDictionary(locale);
   const [data, setData] = useState<DocumentData>(() =>
     createDefaultDocument(locale, new Date("2026-01-01T00:00:00Z")),
@@ -79,12 +79,14 @@ export function DocumentBuilder({ locale }: { locale: Locale }) {
       if (!auth.user) return;
       const { data: profile } = await supabase
         .from("profiles")
-        .select("business_name, logo_url, iban, plan_tier")
+        .select("business_name, logo_url, iban, plan_tier, subscription_end_date")
         .eq("id", auth.user.id)
         .maybeSingle();
       if (profile) {
-        setPlan(profile.plan_tier === "pro" ? "pro" : "free");
-        localStorage.setItem("qabdh_plan_tier", profile.plan_tier);
+        const isPro = profile.plan_tier === "pro" &&
+          (!profile.subscription_end_date || new Date(profile.subscription_end_date).getTime() > Date.now());
+        setPlan(isPro ? "pro" : "free");
+        localStorage.setItem("qabdh_plan_tier", isPro ? "pro" : "free");
         setData((current) => ({
           ...current,
           sender: {
@@ -342,11 +344,12 @@ export function DocumentBuilder({ locale }: { locale: Locale }) {
             className="mt-1 w-full bg-transparent text-sm outline-none"
           />
         </div>
-        <button onClick={smartFill} disabled={aiLoading} className="primary-button shrink-0">
+        <button onClick={smartFill} disabled={aiLoading || !aiEnabled} className="primary-button shrink-0">
           {aiLoading ? <Loader2 className="animate-spin" size={17} /> : <Bot size={17} />}
           <span className="hidden sm:inline">{aiLoading ? t.aiThinking : t.aiButton}</span>
         </button>
       </div>
+      {!aiEnabled && <p className="mt-2 text-sm text-slate-600 dark:text-slate-300">{locale === "ar" ? "التعبئة الذكية متوقفة مؤقتاً." : "AI smart fill is temporarily disabled."}</p>}
       {aiError && <p className="mt-3 rounded-xl bg-red-50 px-4 py-3 text-sm text-red-700 dark:bg-red-950 dark:text-red-200">{aiError}</p>}
 
       <div className="mt-6 flex rounded-2xl bg-slate-100 p-1 lg:hidden dark:bg-slate-800">
@@ -469,7 +472,11 @@ export function DocumentBuilder({ locale }: { locale: Locale }) {
         </div>
       </div>
       {saveStatus && <p className="mt-3 text-center text-sm text-emerald-700 dark:text-emerald-300">{saveStatus}</p>}
-      <p className="mt-4 text-center text-xs text-slate-500">{t.exportLimit}</p>
+      <p className="mt-4 text-center text-xs text-slate-500">
+        {locale === "ar"
+          ? `النسخة المجانية تتيح تحميل ${freeMonthlyExports} فواتير أو عروض أسعار شهرياً`
+          : `Free plan includes ${freeMonthlyExports} PDF exports per month`}
+      </p>
       <div className="fixed left-[-10000px] top-0">
         <DocumentPreview ref={previewRef} id="document-preview-export" data={data} locale={locale} plan={plan} />
       </div>

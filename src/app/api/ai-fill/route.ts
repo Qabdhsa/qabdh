@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { createClient } from "@supabase/supabase-js";
 import type { AIParsedDocument } from "@/types/document";
 
 const responseSchema = {
@@ -38,6 +39,18 @@ export async function POST(request: NextRequest) {
     if (prompt.length > 800) return NextResponse.json({ error: "Prompt is too long" }, { status: 400 });
     const apiKey = process.env.GEMINI_API_KEY;
     if (!apiKey) return NextResponse.json({ error: "AI service is not configured" }, { status: 503 });
+    const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
+    const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
+    if (supabaseUrl && serviceKey) {
+      const supabase = createClient(supabaseUrl, serviceKey, { auth: { persistSession: false } });
+      const { data: settings, error } = await supabase.from("site_settings").select("value").eq("key", "feature_flags").maybeSingle();
+      if (error) {
+        console.error("AI feature flag lookup failed", error);
+        return NextResponse.json({ error: "AI feature configuration is unavailable" }, { status: 503 });
+      }
+      const flags = settings?.value as { aiSmartFill?: boolean } | null;
+      if (flags?.aiSmartFill === false) return NextResponse.json({ error: "AI smart fill is temporarily disabled" }, { status: 503 });
+    }
 
     const requestBody = (model: "gemini-2.5-flash" | "gemini-3.5-flash-lite") =>
       JSON.stringify({

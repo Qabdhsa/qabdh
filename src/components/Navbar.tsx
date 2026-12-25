@@ -23,9 +23,13 @@ export function Navbar({ locale }: { locale: Locale }) {
     subscription_end_date: string | null;
   } | null>(null);
   const [currentMonth, setCurrentMonth] = useState("");
+  const [freeLimit, setFreeLimit] = useState(3);
+  const [now, setNow] = useState(0);
 
   useEffect(() => {
-    setCurrentMonth(new Date().toISOString().slice(0, 7));
+    const timestamp = Date.now();
+    setCurrentMonth(new Date(timestamp).toISOString().slice(0, 7));
+    setNow(timestamp);
     const saved = localStorage.getItem("qabdh_theme");
     const value = saved ? saved === "dark" : window.matchMedia("(prefers-color-scheme: dark)").matches;
     setDark(value);
@@ -39,12 +43,20 @@ export function Navbar({ locale }: { locale: Locale }) {
     let active = true;
 
     async function loadProfile(userId: string) {
-      const { data } = await supabase!
-        .from("profiles")
-        .select("plan_tier, monthly_docs_count, usage_month, subscription_end_date")
-        .eq("id", userId)
-        .maybeSingle();
-      if (active) setSubscription(data as typeof subscription);
+      const [profileResult, pricingResult] = await Promise.all([
+        supabase!.from("profiles")
+          .select("plan_tier, monthly_docs_count, usage_month, subscription_end_date")
+          .eq("id", userId)
+          .maybeSingle(),
+        supabase!.from("site_settings").select("value").eq("key", "pricing").maybeSingle(),
+      ]);
+      if (pricingResult.error) console.error("Could not load published pricing limits", pricingResult.error);
+      const pricing = pricingResult.data?.value as { freeMonthlyExports?: unknown } | null;
+      if (typeof pricing?.freeMonthlyExports === "number" && Number.isInteger(pricing.freeMonthlyExports) && pricing.freeMonthlyExports >= 0) {
+        setFreeLimit(pricing.freeMonthlyExports);
+      }
+      if (profileResult.error) console.error("Could not load navbar subscription", profileResult.error);
+      if (active) setSubscription(profileResult.data as typeof subscription);
     }
 
     supabase.auth.getUser().then(({ data }) => {
@@ -77,7 +89,8 @@ export function Navbar({ locale }: { locale: Locale }) {
   const prefix = locale === "en" ? "/en" : "";
   const usageCount =
     subscription?.usage_month === currentMonth ? subscription.monthly_docs_count : 0;
-  const isPro = subscription?.plan_tier === "pro";
+  const isPro = subscription?.plan_tier === "pro" &&
+    (!subscription.subscription_end_date || new Date(subscription.subscription_end_date).getTime() > now);
 
   return (
     <>
@@ -109,7 +122,7 @@ export function Navbar({ locale }: { locale: Locale }) {
                 <span className="text-slate-500 dark:text-slate-400">
                   {isPro
                     ? locale === "ar" ? "فواتير بلا حدود" : "Unlimited"
-                    : `${usageCount}/3`}
+                    : `${usageCount}/${freeLimit}`}
                 </span>
               </Link>
             ) : (
@@ -130,7 +143,7 @@ export function Navbar({ locale }: { locale: Locale }) {
               <Link href={`${prefix}/dashboard`}>{t.navDashboard}</Link>
               {subscription && (
                 <Link href={`${prefix}/pricing`} className="rounded-xl bg-emerald-50 p-3 text-sm font-bold text-emerald-800 dark:bg-emerald-950 dark:text-emerald-200">
-                  {isPro ? "احترافي • PRO 👑" : "مجاني • FREE"} · {isPro ? "فواتير بلا حدود" : `${usageCount}/3`}
+                  {isPro ? "احترافي • PRO 👑" : "مجاني • FREE"} · {isPro ? "فواتير بلا حدود" : `${usageCount}/${freeLimit}`}
                   {subscription.subscription_end_date && (
                     <span className="mt-1 flex items-center gap-1 text-xs text-slate-500">
                       <CalendarDays size={13} />

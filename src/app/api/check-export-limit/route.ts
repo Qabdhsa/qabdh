@@ -34,7 +34,7 @@ export async function POST(request: NextRequest) {
   if (auth.user) {
     const { data: profile, error } = await admin
       .from("profiles")
-      .select("plan_tier, monthly_docs_count, usage_month")
+      .select("plan_tier, monthly_docs_count, usage_month, subscription_end_date")
       .eq("id", auth.user.id)
       .maybeSingle();
     if (error) {
@@ -45,17 +45,30 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: "Profile not found" }, { status: 404 });
     }
     if (profile.plan_tier === "pro") {
-      return NextResponse.json({ allowed: true, scope: "pro" });
+      if (!profile.subscription_end_date || new Date(profile.subscription_end_date).getTime() > Date.now()) {
+        return NextResponse.json({ allowed: true, scope: "pro" });
+      }
     }
 
+    const { data: pricingRow, error: pricingError } = await admin.from("site_settings").select("value").eq("key", "pricing").maybeSingle();
+    if (pricingError) {
+      console.error("Free export limit lookup failed", pricingError);
+      return NextResponse.json({ error: "Could not verify free export limit" }, { status: 500 });
+    }
+    const pricing = pricingRow?.value as { freeMonthlyExports?: unknown } | null;
+    const configuredLimit = pricing?.freeMonthlyExports;
+    const monthlyLimit = typeof configuredLimit === "number" && Number.isInteger(configuredLimit) && configuredLimit >= 0 && configuredLimit <= 100000
+      ? configuredLimit
+      : 3;
     const count = profile.usage_month === month ? profile.monthly_docs_count : 0;
-    if (count >= 3) {
-      return NextResponse.json({ allowed: false, reason: "monthly_limit", scope: "user" });
+    if (count >= monthlyLimit) {
+      return NextResponse.json({ allowed: false, reason: "monthly_limit", scope: "user", limit: monthlyLimit });
     }
     const { data: deviceAllowed, error: deviceError } = await admin.rpc("reserve_device_export_limit", {
       p_device_hash: deviceHash,
       p_ip_hash: ipHash,
       p_usage_month: month,
+      p_user_id: auth.user.id,
     });
     if (deviceError) {
       console.error("Device export limit failed", deviceError);
@@ -64,13 +77,17 @@ export async function POST(request: NextRequest) {
     if (!deviceAllowed) {
       return NextResponse.json({ allowed: false, reason: "device_limit", scope: "user" });
     }
-    const { error: updateError } = await admin
-      .from("profiles")
-      .update({ monthly_docs_count: count + 1, usage_month: month })
-      .eq("id", auth.user.id);
-    if (updateError) {
-      console.error("Profile export count update failed", updateError);
-      return NextResponse.json({ error: "Could not update export count" }, { status: 500 });
+    const { data: slotReserved, error: reserveError } = await admin.rpc("reserve_profile_export_slot", {
+      p_user_id: auth.user.id,
+      p_usage_month: month,
+      p_monthly_limit: monthlyLimit,
+    });
+    if (reserveError) {
+      console.error("Profile export reservation failed", reserveError);
+      return NextResponse.json({ error: "Could not reserve free export" }, { status: 500 });
+    }
+    if (!slotReserved) {
+      return NextResponse.json({ allowed: false, reason: "monthly_limit", scope: "user", limit: monthlyLimit });
     }
     return NextResponse.json({ allowed: true, scope: "user" });
   }
@@ -82,6 +99,7 @@ export async function POST(request: NextRequest) {
     p_device_hash: deviceHash,
     p_ip_hash: ipHash,
     p_usage_month: month,
+    p_user_id: null,
   });
   if (deviceError) {
     console.error("Guest device export limit failed", deviceError);

@@ -2,25 +2,38 @@ import { NextRequest, NextResponse } from "next/server";
 import { createClient } from "@supabase/supabase-js";
 import { createServerSupabase } from "@/lib/supabase/server";
 
-type AdminRole = "super_admin" | "support" | "marketer";
+type AdminRole = "owner" | "support" | "marketer" | "developer";
 type EffectiveRole = AdminRole | "user";
 
 interface AdminActionBody {
-  action?: "set_plan" | "reset_usage" | "set_role" | "ban_user" | "update_template";
+  action?: "set_plan" | "reset_usage" | "set_role" | "ban_user" | "update_template" | "update_setting" | "create_promo" | "toggle_promo";
   targetEmail?: string;
   planTier?: "free" | "pro";
-  subscriptionEndDate?: string;
-  role?: "user" | "support" | "marketer";
+  duration?: "month" | "quarter" | "year" | "lifetime" | "free";
+  role?: "user" | "support" | "marketer" | "developer" | "owner";
   banned?: boolean;
   templateId?: string;
   labelAr?: string;
   labelEn?: string;
   promptAr?: string;
   promptEn?: string;
+  key?: "content" | "pricing" | "promo_banner" | "integrations" | "feature_flags";
+  value?: Record<string, unknown>;
+  promoId?: string;
+  code?: string;
+  discountPercent?: number;
+  expiresAt?: string;
+  usageLimit?: number | null;
+  providerDiscountId?: string;
 }
 
 export async function POST(request: NextRequest) {
-  const body = (await request.json()) as AdminActionBody;
+  let body: AdminActionBody;
+  try {
+    body = (await request.json()) as AdminActionBody;
+  } catch {
+    return NextResponse.json({ error: "Invalid JSON body" }, { status: 400 });
+  }
   if (!body.action) return NextResponse.json({ error: "Action is required" }, { status: 400 });
 
   const serverSupabase = await createServerSupabase();
@@ -28,21 +41,21 @@ export async function POST(request: NextRequest) {
   const { data: auth } = await serverSupabase.auth.getUser();
   if (!auth.user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
 
-  const ownerEmail = process.env.SUPER_ADMIN_EMAIL ?? "qabdh.app@gmail.com";
+  const ownerEmail = (process.env.SUPER_ADMIN_EMAIL ?? "qabdh.app@gmail.com").toLowerCase();
   const { data: profile } = await serverSupabase
     .from("profiles")
     .select("role")
     .eq("id", auth.user.id)
     .maybeSingle();
   const actorRole: EffectiveRole =
-    auth.user.email === ownerEmail
-      ? "super_admin"
-      : profile?.role === "support" || profile?.role === "marketer"
+    auth.user.email?.toLowerCase() === ownerEmail
+      ? "owner"
+      : profile?.role === "support" || profile?.role === "marketer" || profile?.role === "developer"
         ? profile.role
-        : profile?.role === "super_admin"
-          ? "super_admin"
+        : profile?.role === "owner"
+          ? "owner"
           : "user";
-  if (!["super_admin", "support", "marketer"].includes(actorRole)) {
+  if (!["owner", "support", "marketer", "developer"].includes(actorRole)) {
     return NextResponse.json({ error: "Forbidden" }, { status: 403 });
   }
 
@@ -51,11 +64,14 @@ export async function POST(request: NextRequest) {
   if (!url || !serviceKey) return NextResponse.json({ error: "Admin service is not configured" }, { status: 503 });
   const admin = createClient(url, serviceKey, { auth: { persistSession: false } });
 
+  let targetInfo: Record<string, unknown> = {};
   if (body.action === "update_template") {
-    if (actorRole !== "super_admin" && actorRole !== "marketer") {
+    if (actorRole !== "owner" && actorRole !== "marketer") {
       return NextResponse.json({ error: "Forbidden" }, { status: 403 });
     }
-    if (!body.templateId) return NextResponse.json({ error: "Template ID is required" }, { status: 400 });
+    if (!body.templateId || !body.labelAr || !body.labelEn || !body.promptAr || !body.promptEn) {
+      return NextResponse.json({ error: "Complete template details are required" }, { status: 400 });
+    }
     const { error } = await admin
       .from("popular_templates")
       .update({
@@ -67,60 +83,161 @@ export async function POST(request: NextRequest) {
       })
       .eq("id", body.templateId);
     if (error) return NextResponse.json({ error: error.message }, { status: 500 });
+    targetInfo = { templateId: body.templateId };
+  } else if (body.action === "update_setting") {
+    if (!body.key || !body.value) return NextResponse.json({ error: "Setting key and value are required" }, { status: 400 });
+    const permittedKeys =
+      body.key === "integrations" || body.key === "feature_flags"
+        ? ["owner", "developer"].includes(actorRole)
+        : actorRole === "owner";
+    if (!permittedKeys) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+    if (!["content", "pricing", "promo_banner", "integrations", "feature_flags"].includes(body.key)) {
+      return NextResponse.json({ error: "Invalid setting key" }, { status: 400 });
+    }
+    if (JSON.stringify(body.value).length > 50000) {
+      return NextResponse.json({ error: "Settings payload is too large" }, { status: 413 });
+    }
+    if (body.key === "pricing") {
+      const { monthly, yearly, freeMonthlyExports } = body.value;
+      if (![monthly, yearly, freeMonthlyExports].every((value) => typeof value === "number" && Number.isFinite(value) && Number.isInteger(value) && value >= 0 && value <= 100000)) {
+        return NextResponse.json({ error: "Invalid pricing values" }, { status: 400 });
+      }
+    }
+    if (body.key === "feature_flags" && (!["aiSmartFill", "maintenanceMode"].every((key) => typeof body.value?.[key] === "boolean"))) {
+      return NextResponse.json({ error: "Invalid feature flag values" }, { status: 400 });
+    }
+    if (body.key === "promo_banner" && (
+      typeof body.value.enabled !== "boolean" ||
+      typeof body.value.textAr !== "string" || body.value.textAr.length > 300 ||
+      typeof body.value.textEn !== "string" || body.value.textEn.length > 300
+    )) {
+      return NextResponse.json({ error: "Invalid promotion banner values" }, { status: 400 });
+    }
+    if (body.key === "integrations") {
+      const stringFields = ["googleAnalyticsId", "tiktokPixelId", "adsenseId", "customCss", "webhookEndpoints"];
+      if (!stringFields.every((key) => typeof body.value?.[key] === "string")) {
+        return NextResponse.json({ error: "Invalid integration values" }, { status: 400 });
+      }
+      if (!/^[A-Z0-9-]{0,32}$/.test(body.value.googleAnalyticsId as string) ||
+        !/^[A-Za-z0-9_-]{0,64}$/.test(body.value.tiktokPixelId as string) ||
+        !/^(?:ca-pub-\d{8,20})?$/.test(body.value.adsenseId as string) ||
+        (body.value.webhookEndpoints as string).split(/\r?\n/).some((entry) => entry && !/^https:\/\/[^\s]{1,500}$/.test(entry))) {
+        return NextResponse.json({ error: "Invalid integration identifier or endpoint" }, { status: 400 });
+      }
+    }
+    const { error } = await admin.from("site_settings").upsert({
+      key: body.key,
+      value: body.value,
+      updated_by: auth.user.id,
+      updated_at: new Date().toISOString(),
+    });
+    if (error) return NextResponse.json({ error: error.message }, { status: 500 });
+    targetInfo = { key: body.key };
+  } else if (body.action === "create_promo") {
+    if (actorRole !== "owner") return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+    const code = body.code?.trim().toUpperCase();
+    if (!code || !/^[A-Z0-9_-]{3,32}$/.test(code)) return NextResponse.json({ error: "Invalid promo code" }, { status: 400 });
+    if (!Number.isInteger(body.discountPercent) || (body.discountPercent ?? 0) < 1 || (body.discountPercent ?? 0) > 100) {
+      return NextResponse.json({ error: "Discount must be between 1 and 100" }, { status: 400 });
+    }
+    if (body.usageLimit !== null && body.usageLimit !== undefined &&
+      (!Number.isInteger(body.usageLimit) || body.usageLimit < 1)) {
+      return NextResponse.json({ error: "Usage limit must be a positive whole number" }, { status: 400 });
+    }
+    if (body.providerDiscountId && body.providerDiscountId.length > 128) {
+      return NextResponse.json({ error: "Payment provider discount ID is too long" }, { status: 400 });
+    }
+    if (body.expiresAt && !Number.isFinite(new Date(body.expiresAt).getTime())) {
+      return NextResponse.json({ error: "Invalid promo expiration date" }, { status: 400 });
+    }
+    const { data, error } = await admin.from("promo_codes").insert({
+      code,
+      discount_percent: body.discountPercent,
+      expires_at: body.expiresAt || null,
+      usage_limit: body.usageLimit ?? null,
+      provider_discount_id: body.providerDiscountId || null,
+    }).select("id").single();
+    if (error) return NextResponse.json({ error: error.message }, { status: 400 });
+    targetInfo = { promoId: data.id, code };
+  } else if (body.action === "toggle_promo") {
+    if (actorRole !== "owner" || !body.promoId || typeof body.banned !== "boolean") {
+      return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+    }
+    const { error } = await admin.from("promo_codes").update({ is_active: body.banned }).eq("id", body.promoId);
+    if (error) return NextResponse.json({ error: error.message }, { status: 500 });
+    targetInfo = { promoId: body.promoId, active: body.banned };
   } else {
     if (!body.targetEmail) return NextResponse.json({ error: "Target email is required" }, { status: 400 });
     const { data: target, error: targetError } = await admin
       .from("profiles")
-      .select("id,email,role")
+      .select("id,email,role,plan_tier,subscription_end_date")
       .eq("email", body.targetEmail)
       .maybeSingle();
     if (targetError || !target) return NextResponse.json({ error: "Target user not found" }, { status: 404 });
 
     if (body.action === "set_plan") {
-      if (actorRole !== "super_admin" && actorRole !== "support") {
+      if (actorRole !== "owner" && actorRole !== "support") {
         return NextResponse.json({ error: "Forbidden" }, { status: 403 });
       }
-      if (actorRole === "support" && body.planTier !== "pro") {
+      if (actorRole === "support" && body.duration === "free") {
         return NextResponse.json({ error: "Support can only upgrade customers" }, { status: 403 });
       }
-      const endDate =
-        body.subscriptionEndDate ??
-        new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString();
+      if (!body.duration || !["month", "quarter", "year", "lifetime", "free"].includes(body.duration)) {
+        return NextResponse.json({ error: "Invalid subscription duration" }, { status: 400 });
+      }
+      if (actorRole === "support" && body.duration === "lifetime") {
+        return NextResponse.json({ error: "Support cannot grant lifetime subscriptions" }, { status: 403 });
+      }
+      const days = body.duration === "month" ? 30 : body.duration === "quarter" ? 90 : body.duration === "year" ? 365 : null;
+      const existingExpiry = target.plan_tier === "pro" && target.subscription_end_date
+        ? new Date(target.subscription_end_date).getTime()
+        : 0;
+      const startsAt = Math.max(Date.now(), Number.isFinite(existingExpiry) ? existingExpiry : 0);
       const { error } = await admin
         .from("profiles")
         .update({
-          plan_tier: body.planTier,
-          subscription_end_date: body.planTier === "pro" ? endDate : null,
+          plan_tier: body.duration === "free" ? "free" : "pro",
+          subscription_end_date: days ? new Date(startsAt + days * 24 * 60 * 60 * 1000).toISOString() : null,
         })
         .eq("id", target.id);
       if (error) return NextResponse.json({ error: error.message }, { status: 500 });
+      targetInfo = { email: target.email, duration: body.duration };
     } else if (body.action === "reset_usage") {
-      if (actorRole !== "super_admin") return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+      if (actorRole !== "owner") return NextResponse.json({ error: "Forbidden" }, { status: 403 });
       const { error } = await admin
         .from("profiles")
         .update({ monthly_docs_count: 0, usage_month: new Date().toISOString().slice(0, 7) })
         .eq("id", target.id);
       if (error) return NextResponse.json({ error: error.message }, { status: 500 });
+      targetInfo = { email: target.email };
     } else if (body.action === "set_role") {
-      if (actorRole !== "super_admin") return NextResponse.json({ error: "Forbidden" }, { status: 403 });
-      if (target.email === ownerEmail) return NextResponse.json({ error: "Owner role cannot be changed" }, { status: 403 });
-      if (!body.role || !["user", "support", "marketer"].includes(body.role)) {
+      if (actorRole !== "owner") return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+      if (!body.role || !["user", "support", "marketer", "developer", "owner"].includes(body.role)) {
         return NextResponse.json({ error: "Invalid role" }, { status: 400 });
+      }
+      if (target.email?.toLowerCase() === ownerEmail && body.role !== "owner") {
+        return NextResponse.json({ error: "The primary owner role cannot be revoked" }, { status: 403 });
+      }
+      if (target.role === "owner" && body.role !== "owner") {
+        const { count } = await admin.from("profiles").select("id", { count: "exact", head: true }).eq("role", "owner");
+        if ((count ?? 0) <= 1) return NextResponse.json({ error: "At least one owner is required" }, { status: 409 });
       }
       const { error } = await admin.from("profiles").update({ role: body.role }).eq("id", target.id);
       if (error) return NextResponse.json({ error: error.message }, { status: 500 });
+      targetInfo = { email: target.email, role: body.role };
     } else if (body.action === "ban_user") {
-      if (actorRole !== "super_admin") return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+      if (actorRole !== "owner") return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+      if (target.role === "owner" && body.banned) return NextResponse.json({ error: "Owner accounts cannot be suspended" }, { status: 403 });
       const { error } = await admin.auth.admin.updateUserById(target.id, {
         ban_duration: body.banned ? "876000h" : "none",
       });
       if (error) return NextResponse.json({ error: error.message }, { status: 500 });
+      targetInfo = { email: target.email, banned: body.banned };
+    } else {
+      return NextResponse.json({ error: "Unsupported action" }, { status: 400 });
     }
   }
 
-  const targetInfo = body.action === "update_template"
-    ? { templateId: body.templateId }
-    : { email: body.targetEmail, planTier: body.planTier, role: body.role, banned: body.banned };
   const { error: auditError } = await admin.from("admin_audit_logs").insert({
     actor_id: auth.user.id,
     actor_email: auth.user.email ?? "",

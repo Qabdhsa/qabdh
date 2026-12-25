@@ -24,7 +24,11 @@ body {
 }
 html[dir="ltr"] body { font-family: "Plus Jakarta Sans", "Inter", sans-serif; }
 html.dark { color-scheme: dark; }
-html.dark body { background: #020617; color: #e2e8f0; }
+html.dark body { background: #0b1120; color: #cbd5e1; }
+.text-slate-500 { color: #475569; }
+.text-slate-400 { color: #475569; }
+.dark .text-slate-500, .dark .text-slate-400 { color: #cbd5e1; }
+.dark h1, .dark h2, .dark h3, .dark h4 { color: #f8fafc; }
 button, a { transition: all .18s ease; }
 button { cursor: pointer; }
 
@@ -215,7 +219,8 @@ button { cursor: pointer; }
 .dark .form-section { border-color: #334155; background: #0f172a; }
 .form-section h3 { margin-bottom: .85rem; font-size: .95rem; font-weight: 800; }
 .field { display: flex; flex-direction: column; gap: .35rem; min-width: 0; }
-.field > span, .field-label { font-size: .72rem; font-weight: 700; color: #64748b; }
+.field > span, .field-label { font-size: .72rem; font-weight: 700; color: #475569; }
+.dark .field > span, .dark .field-label { color: #cbd5e1; }
 .field-input {
   width: 100%;
   min-height: 2.65rem;
@@ -425,7 +430,7 @@ html[dir="ltr"] .a4-page { font-family: "Plus Jakarta Sans", "Inter", sans-serif
 }
 .dark .feature-card, .dark .pricing-card, .dark .faq-card, .dark .dashboard-card, .dark .dashboard-section, .dark .legal-card {
   border-color: #334155;
-  background: #0f172a;
+  background: #1e293b;
 }
 .feature-card { padding: 1.25rem; }
 .feature-icon { display: grid; place-items: center; width: 2.8rem; height: 2.8rem; border-radius: .85rem; background: #ecfdf5; color: #059669; }
@@ -478,6 +483,8 @@ html[dir="ltr"] .a4-page { font-family: "Plus Jakarta Sans", "Inter", sans-serif
 }
 .dashboard-section { margin-top: 1.25rem; padding: 1.25rem; }
 .dashboard-section h2 { margin-bottom: 1rem; font-size: 1.15rem; font-weight: 800; }
+.dashboard-section h2 { color: #0f172a; }
+.dark .dashboard-section h2 { color: #f8fafc; }
 .dashboard-table { width: 100%; min-width: 720px; border-collapse: collapse; text-align: start; }
 .dashboard-table th, .dashboard-table td { padding: .85rem; border-bottom: 1px solid #e2e8f0; }
 .dark .dashboard-table th, .dark .dashboard-table td { border-color: #334155; }

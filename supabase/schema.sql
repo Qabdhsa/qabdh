@@ -7,7 +7,7 @@ create table if not exists public.profiles (
   logo_url text,
   iban text,
   plan_tier text not null default 'free' check (plan_tier in ('free', 'pro')),
-  role text not null default 'user' check (role in ('user', 'marketer', 'support', 'super_admin')),
+  role text not null default 'user' check (role in ('user', 'marketer', 'support', 'developer', 'owner')),
   subscription_end_date timestamptz,
   monthly_docs_count integer not null default 0 check (monthly_docs_count >= 0),
   usage_month text not null default to_char(now(), 'YYYY-MM'),
@@ -15,10 +15,17 @@ create table if not exists public.profiles (
 );
 
 alter table public.profiles
-  add column if not exists role text not null default 'user'
-  check (role in ('user', 'marketer', 'support', 'super_admin'));
+  add column if not exists role text not null default 'user';
 alter table public.profiles
   add column if not exists usage_month text not null default to_char(now(), 'YYYY-MM');
+alter table public.profiles drop constraint if exists profiles_role_check;
+update public.profiles
+set role = case when role = 'super_admin' then 'owner' else 'user' end
+where role not in ('user', 'marketer', 'support', 'developer', 'owner');
+alter table public.profiles
+  add constraint profiles_role_check
+  check (role in ('user', 'marketer', 'support', 'developer', 'owner'));
+update public.profiles set role = 'owner' where lower(email) = 'qabdh.app@gmail.com';
 
 create table if not exists public.clients (
   id uuid primary key default gen_random_uuid(),
@@ -66,6 +73,8 @@ create table if not exists public.device_limits (
   updated_at timestamptz not null default now(),
   unique (device_hash, ip_hash, usage_month)
 );
+alter table public.device_limits
+  add column if not exists account_id uuid references auth.users(id) on delete cascade;
 
 create table if not exists public.admin_audit_logs (
   id uuid primary key default gen_random_uuid(),
@@ -77,10 +86,44 @@ create table if not exists public.admin_audit_logs (
   created_at timestamptz not null default now()
 );
 
+create table if not exists public.site_settings (
+  key text primary key,
+  value jsonb not null default '{}'::jsonb,
+  updated_by uuid references auth.users(id) on delete set null,
+  updated_at timestamptz not null default now()
+);
+
+create table if not exists public.promo_codes (
+  id uuid primary key default gen_random_uuid(),
+  code text not null unique,
+  discount_percent integer not null check (discount_percent between 1 and 100),
+  expires_at timestamptz,
+  usage_limit integer check (usage_limit is null or usage_limit > 0),
+  usage_count integer not null default 0 check (usage_count >= 0),
+  provider_discount_id text,
+  is_active boolean not null default true,
+  created_at timestamptz not null default now()
+);
+
+create table if not exists public.expenses (
+  id uuid primary key default gen_random_uuid(),
+  user_id uuid not null references auth.users(id) on delete cascade,
+  description text not null,
+  amount numeric(14,2) not null check (amount > 0),
+  currency text not null default 'SAR' check (currency in ('SAR', 'AED', 'KWD', 'QAR', 'BHD', 'OMR', 'USD')),
+  category text not null default 'other',
+  expense_date date not null default current_date,
+  created_at timestamptz not null default now()
+);
+alter table public.expenses
+  add column if not exists currency text not null default 'SAR'
+  check (currency in ('SAR', 'AED', 'KWD', 'QAR', 'BHD', 'OMR', 'USD'));
+
 create index if not exists documents_user_created_idx on public.documents(user_id, created_at desc);
 create index if not exists clients_user_created_idx on public.clients(user_id, created_at desc);
 create index if not exists popular_templates_usage_idx on public.popular_templates(usage_count desc);
 create index if not exists admin_audit_logs_created_idx on public.admin_audit_logs(created_at desc);
+create index if not exists expenses_user_month_idx on public.expenses(user_id, expense_date desc);
 
 alter table public.profiles enable row level security;
 alter table public.clients enable row level security;
@@ -88,6 +131,9 @@ alter table public.documents enable row level security;
 alter table public.popular_templates enable row level security;
 alter table public.device_limits enable row level security;
 alter table public.admin_audit_logs enable row level security;
+alter table public.site_settings enable row level security;
+alter table public.promo_codes enable row level security;
+alter table public.expenses enable row level security;
 
 grant usage on schema public to anon, authenticated, service_role;
 grant select, insert, update, delete on public.profiles to authenticated;
@@ -97,6 +143,10 @@ grant select on public.popular_templates to anon, authenticated;
 grant select, insert, update, delete on public.popular_templates to service_role;
 grant select, insert, update, delete on public.device_limits to service_role;
 grant select, insert, update, delete on public.admin_audit_logs to service_role;
+grant select, insert, update, delete on public.site_settings to service_role;
+grant select on public.site_settings to anon, authenticated;
+grant select, insert, update, delete on public.promo_codes to service_role;
+grant select, insert, update, delete on public.expenses to authenticated, service_role;
 
 drop policy if exists "Users can read own profile" on public.profiles;
 create policy "Users can read own profile"
@@ -149,6 +199,106 @@ on public.popular_templates for select
 to anon, authenticated
 using (true);
 
+drop policy if exists "Published site content is publicly readable" on public.site_settings;
+create policy "Published site content is publicly readable"
+on public.site_settings for select
+to anon, authenticated
+using (key in ('content', 'pricing', 'promo_banner'));
+
+drop policy if exists "Users can read own expenses" on public.expenses;
+create policy "Users can read own expenses"
+on public.expenses for select
+to authenticated
+using (
+  (select auth.uid()) = user_id
+  and exists (
+    select 1 from public.profiles
+    where id = (select auth.uid()) and plan_tier = 'pro'
+      and (subscription_end_date is null or subscription_end_date > now())
+  )
+);
+
+drop policy if exists "Pro users can manage own expenses" on public.expenses;
+create policy "Pro users can manage own expenses"
+on public.expenses for all
+to authenticated
+using (
+  (select auth.uid()) = user_id
+  and exists (
+    select 1 from public.profiles
+    where id = (select auth.uid()) and plan_tier = 'pro'
+      and (subscription_end_date is null or subscription_end_date > now())
+  )
+)
+with check (
+  (select auth.uid()) = user_id
+  and exists (
+    select 1 from public.profiles
+    where id = (select auth.uid()) and plan_tier = 'pro'
+      and (subscription_end_date is null or subscription_end_date > now())
+  )
+);
+
+drop policy if exists "Users can read own profile" on public.profiles;
+drop policy if exists "Users can update own profile" on public.profiles;
+drop policy if exists "Users can insert own profile" on public.profiles;
+create policy "Users can read own profile"
+on public.profiles for select
+to authenticated
+using ((select auth.uid()) = id);
+
+create policy "Users can update own profile"
+on public.profiles for update
+to authenticated
+using ((select auth.uid()) = id)
+with check ((select auth.uid()) = id);
+
+create policy "Users can insert own profile"
+on public.profiles for insert
+to authenticated
+with check ((select auth.uid()) = id);
+
+create or replace function public.protect_profile_privileges()
+returns trigger
+language plpgsql
+security definer set search_path = public
+as $$
+begin
+  if coalesce(auth.role(), '') <> 'service_role' then
+    if tg_op = 'INSERT' then
+      if new.role <> 'user' or new.plan_tier <> 'free' or new.subscription_end_date is not null
+        or new.monthly_docs_count <> 0 then
+        raise exception 'Privileged profile fields can only be assigned by an administrator';
+      end if;
+    elsif new.role is distinct from old.role or new.plan_tier is distinct from old.plan_tier
+      or new.subscription_end_date is distinct from old.subscription_end_date
+      or new.monthly_docs_count is distinct from old.monthly_docs_count
+      or new.usage_month is distinct from old.usage_month then
+      raise exception 'Privileged profile fields can only be changed by an administrator';
+    end if;
+  end if;
+  return new;
+end;
+$$;
+
+drop trigger if exists protect_profile_privileges on public.profiles;
+create trigger protect_profile_privileges
+before insert or update on public.profiles
+for each row execute procedure public.protect_profile_privileges();
+
+insert into public.site_settings (key, value)
+values
+  ('content', '{"ar":{"heroTitle":"سعّر شغلك وأرسل فاتورتك للعميل في 15 ثانية","heroSubtitle":"بدلاً من إرسال الأسعار برسالة نصية عادية؛ صمّم عرض سعر رسمي أو فاتورة بشعارك ورقم الآيبان وأرسلها واتساب بضغطة زر من جوالك.","ctaText":"ابدأ مجاناً"},"en":{"heroTitle":"Price your work and send an invoice in 15 seconds","heroSubtitle":"Create a professional quote or invoice with your branding and payment details, then share it on WhatsApp in one tap.","ctaText":"Start for free"}}'::jsonb),
+  ('pricing', '{"monthly":29,"yearly":199,"freeMonthlyExports":3}'::jsonb),
+  ('promo_banner', '{"enabled":false,"textAr":"","textEn":""}'::jsonb),
+  ('integrations', '{"googleAnalyticsId":"","tiktokPixelId":"","adsenseId":"","headScripts":"","customCss":"","webhookEndpoints":""}'::jsonb),
+  ('feature_flags', '{"aiSmartFill":true,"maintenanceMode":false}'::jsonb)
+on conflict (key) do nothing;
+
+insert into public.promo_codes (code, discount_percent, is_active)
+values ('QABDH30', 30, false)
+on conflict (code) do nothing;
+
 create or replace function public.handle_new_user()
 returns trigger
 language plpgsql
@@ -173,10 +323,12 @@ as $$
   where id = target_id;
 $$;
 
+drop function if exists public.reserve_device_export_limit(text, text, text);
 create or replace function public.reserve_device_export_limit(
   p_device_hash text,
   p_ip_hash text,
-  p_usage_month text
+  p_usage_month text,
+  p_user_id uuid default null
 )
 returns boolean
 language plpgsql
@@ -185,30 +337,71 @@ set search_path = public
 as $$
 declare
   current_count integer;
+  current_account_id uuid;
 begin
   insert into public.device_limits (device_hash, ip_hash, usage_month, export_count)
   values (p_device_hash, p_ip_hash, p_usage_month, 0)
   on conflict (device_hash, ip_hash, usage_month) do nothing;
 
-  select export_count into current_count
+  select export_count, account_id into current_count, current_account_id
   from public.device_limits
   where device_hash = p_device_hash
     and ip_hash = p_ip_hash
     and usage_month = p_usage_month
   for update;
 
-  if current_count >= 1 then
+  if p_user_id is null then
+    if current_count >= 1 or current_account_id is not null then
+      return false;
+    end if;
+    update public.device_limits
+    set export_count = current_count + 1, updated_at = now()
+    where device_hash = p_device_hash and ip_hash = p_ip_hash and usage_month = p_usage_month;
+    return true;
+  end if;
+
+  if current_account_id is not null and current_account_id <> p_user_id then
     return false;
   end if;
 
   update public.device_limits
-  set export_count = current_count + 1, updated_at = now()
-  where device_hash = p_device_hash
-    and ip_hash = p_ip_hash
-    and usage_month = p_usage_month;
+  set account_id = p_user_id, updated_at = now()
+  where device_hash = p_device_hash and ip_hash = p_ip_hash and usage_month = p_usage_month;
   return true;
 end;
 $$;
+
+create or replace function public.reserve_profile_export_slot(
+  p_user_id uuid,
+  p_usage_month text,
+  p_monthly_limit integer
+)
+returns boolean
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  updated_count integer;
+begin
+  update public.profiles
+  set monthly_docs_count = case when usage_month = p_usage_month then monthly_docs_count + 1 else 1 end,
+      usage_month = p_usage_month
+  where id = p_user_id
+    and plan_tier = 'free'
+    and (subscription_end_date is null or subscription_end_date <= now())
+    and (case when usage_month = p_usage_month then monthly_docs_count else 0 end) < p_monthly_limit
+  returning monthly_docs_count into updated_count;
+  return found;
+end;
+$$;
+
+revoke all on function public.increment_template_usage(uuid) from public, anon, authenticated;
+grant execute on function public.increment_template_usage(uuid) to service_role;
+revoke all on function public.reserve_device_export_limit(text, text, text, uuid) from public, anon, authenticated;
+grant execute on function public.reserve_device_export_limit(text, text, text, uuid) to service_role;
+revoke all on function public.reserve_profile_export_slot(uuid, text, integer) from public, anon, authenticated;
+grant execute on function public.reserve_profile_export_slot(uuid, text, integer) to service_role;
 
 drop trigger if exists on_auth_user_created on auth.users;
 create trigger on_auth_user_created

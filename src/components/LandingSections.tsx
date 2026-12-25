@@ -5,7 +5,7 @@ import { useState } from "react";
 import { getDictionary } from "@/lib/i18n";
 import type { Locale } from "@/types/document";
 
-export function LandingSections({ locale }: { locale: Locale }) {
+export function LandingSections({ locale, pricing }: { locale: Locale; pricing: { monthly: number; yearly: number; freeMonthlyExports: number } }) {
   const t = getDictionary(locale);
   const [openFaq, setOpenFaq] = useState(0);
   const features = [
@@ -65,8 +65,8 @@ export function LandingSections({ locale }: { locale: Locale }) {
           <h2 className="section-title">{t.pricingTitle}</h2>
         </div>
         <div className="mt-10 grid gap-5 md:grid-cols-2">
-          <PricingCard locale={locale} plan="free" />
-          <PricingCard locale={locale} plan="pro" featured />
+          <PricingCard locale={locale} plan="free" monthlyPrice={pricing.monthly} freeLimit={pricing.freeMonthlyExports} />
+          <PricingCard locale={locale} plan="pro" featured monthlyPrice={pricing.monthly} freeLimit={pricing.freeMonthlyExports} />
         </div>
       </section>
 
@@ -87,22 +87,22 @@ export function LandingSections({ locale }: { locale: Locale }) {
   );
 }
 
-function PricingCard({ locale, plan, featured = false }: { locale: Locale; plan: "free" | "pro"; featured?: boolean }) {
+function PricingCard({ locale, plan, featured = false, monthlyPrice, freeLimit }: { locale: Locale; plan: "free" | "pro"; featured?: boolean; monthlyPrice: number; freeLimit: number }) {
   const t = getDictionary(locale);
   const benefits =
     plan === "free"
       ? locale === "ar"
-        ? ["معاينة فورية بلا حدود", "تحميل 3 فواتير أو عروض أسعار شهرياً", "شعار قَـبْـض أسفل المستند"]
-        : ["Unlimited preview", "3 PDF exports/month", "Qabdh watermark"]
+        ? ["معاينة فورية بلا حدود", `تحميل ${freeLimit} فواتير أو عروض أسعار شهرياً`, "شعار قَـبْـض أسفل المستند"]
+        : ["Unlimited preview", `${freeLimit} PDF exports/month`, "Qabdh watermark"]
       : locale === "ar"
-        ? ["فواتير وعروض أسعار بلا حدود", "إزالة شعار قَـبْـض (هويتك بالكامل)", "حفظ بيانات عملائك وفواتيرك في السحابة", "تخصيص ألوان وهوية فاتورتك"]
-        : ["Unlimited PDF exports", "No watermark", "Cloud documents & clients", "Custom brand colors"];
+        ? ["فواتير وعروض أسعار بلا حدود", "إزالة شعار قَـبْـض (هويتك بالكامل)", "حفظ بيانات عملائك وفواتيرك في السحابة", "حاسبة تسعير المشاريع ومتابعة صافي الأرباح", "تخصيص ألوان وهوية فاتورتك"]
+        : ["Unlimited PDF exports", "No watermark", "Cloud documents & clients", "Project pricing and net profit tracker", "Custom brand colors"];
   return (
     <article className={`pricing-card ${featured ? "featured" : ""}`}>
       {featured && <span className="popular-badge">{locale === "ar" ? "الأكثر طلباً" : "Most popular"}</span>}
       <h3>{plan === "free" ? t.free : t.pro}</h3>
       <p className="price">
-        {plan === "free" ? "0" : "29"}{" "}
+        {plan === "free" ? "0" : monthlyPrice}{" "}
         <small>
           {locale === "ar"
             ? plan === "free"

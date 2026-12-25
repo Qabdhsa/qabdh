@@ -1,6 +1,12 @@
+import { connection } from "next/server";
 import { QabdhApp } from "@/components/QabdhApp";
+import { getPublicSiteSettings } from "@/lib/siteSettings";
 
-export default function HomePage() {
-  return <QabdhApp locale="ar" />;
+export const instant = false;
+
+export default async function HomePage() {
+  await connection();
+  const settings = await getPublicSiteSettings();
+  return <QabdhApp locale="ar" settings={settings} />;
 }
 

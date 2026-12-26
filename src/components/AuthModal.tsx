@@ -269,8 +269,8 @@ export function AuthModal({
         kind: "success",
         message:
           locale === "ar"
-            ? "أرسلنا رابط الدخول إلى بريدك. افتحه على نفس الجهاز لتسجيل الدخول عليه مباشرة. أو افتحه على جهاز آخر، واترك صفحة الدخول هذه مفتوحة ليكتمل الدخول هنا تلقائياً. صلاحية الطلب 30 دقيقة."
-            : "We sent a sign-in link to your email. Open it on this device to sign in here, or open it on another device and keep this page open to finish signing in here automatically. This request is valid for 30 minutes.",
+            ? "رابط الدخول وصلك على بريدك. افتحه على الجهاز اللي تبي تدخل منه. وإذا فتحته من جهاز ثاني، خلّ صفحة الدخول هنا مفتوحة وبنكمل دخولك تلقائيًا. الرابط صالح 30 دقيقة."
+            : "Your sign-in link is in your inbox. Open it on the device you want to use. If you open it on another device, keep this page open and we'll finish signing you in here. The link is valid for 30 minutes.",
       });
     } catch (error) {
       console.error("Could not send the sign-in link", error);

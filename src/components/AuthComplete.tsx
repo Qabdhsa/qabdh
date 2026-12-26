@@ -108,8 +108,8 @@ export function AuthComplete() {
             state: "sent",
             message:
               currentLocale === "ar"
-                ? "تم التحقق من بريدك. إذا طلبت رابط الدخول من جهاز آخر، ارجع إليه واترك صفحة الدخول مفتوحة ليكتمل الدخول تلقائياً. وإذا كنت تستخدم الجهاز نفسه، ارجع إلى الموقع وسيظهر حسابك مسجلاً."
-                : "Your email is verified. If you requested the link on another device, return to it and keep its sign-in page open to finish signing in automatically. If you are on the device where you requested it, return to the site and your account should be signed in.",
+                ? "تم تأكيد بريدك. إذا بدأت الدخول من جهاز ثاني، ارجع له وبتلقى تسجيل الدخول اكتمل."
+                : "Your email is verified. If you started signing in on another device, return to it; you should be signed in there.",
           };
         }
 

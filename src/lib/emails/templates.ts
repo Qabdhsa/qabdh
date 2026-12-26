@@ -22,9 +22,16 @@ function safeHref(value: string): string {
   }
 }
 
-function renderEmail(locale: Locale, title: string, preview: string, content: string): string {
+function renderEmail(
+  locale: Locale,
+  title: string,
+  preview: string,
+  content: string,
+  options: { externalBranding?: boolean } = {},
+): string {
   const direction = locale === "ar" ? "rtl" : "ltr";
   const language = locale === "ar" ? "ar" : "en";
+  const externalBranding = options.externalBranding !== false;
 
   return `<!doctype html>
 <html lang="${language}" dir="${direction}">
@@ -44,9 +51,9 @@ function renderEmail(locale: Locale, title: string, preview: string, content: st
               <td style="padding:28px 32px 20px;text-align:${direction === "rtl" ? "right" : "left"};border-bottom:1px solid #f1f5f9;">
                 <table role="presentation" cellspacing="0" cellpadding="0" border="0">
                   <tr>
-                    <td style="vertical-align:middle;padding-${direction === "rtl" ? "left" : "right"}:10px;">
+                    ${externalBranding ? `<td style="vertical-align:middle;padding-${direction === "rtl" ? "left" : "right"}:10px;">
                       <img src="${logoUrl}" width="46" height="46" alt="${brand}" style="display:block;border:0;border-radius:12px;">
-                    </td>
+                    </td>` : ""}
                     <td style="vertical-align:middle;font-size:19px;font-weight:800;letter-spacing:.03em;color:#0f172a;">${brand}</td>
                   </tr>
                 </table>
@@ -59,7 +66,7 @@ function renderEmail(locale: Locale, title: string, preview: string, content: st
             </tr>
             <tr>
               <td style="padding:20px 32px;background:#f8fafc;border-top:1px solid #e2e8f0;text-align:center;color:#64748b;font-size:12px;line-height:1.7;">
-                <a href="${siteUrl}" style="color:#047857;text-decoration:none;font-weight:700;">${brand}</a>
+                ${externalBranding ? `<a href="${siteUrl}" style="color:#047857;text-decoration:none;font-weight:700;">${brand}</a>` : `<span style="color:#047857;font-weight:700;">${brand}</span>`}
                 <div>${locale === "ar" ? "رسالة آلية من منصة قَـبْـض." : "An automated message from Qabdh."}</div>
               </td>
             </tr>
@@ -81,33 +88,54 @@ function button(href: string, label: string): string {
   </table>`;
 }
 
-export function getMagicLinkEmailSubject(locale: Locale): string {
-  return locale === "ar"
-    ? "رابط الدخول السريع إلى حسابك في قَـبْـض ⚡"
-    : "Your Instant Sign-In Link for Qabdh ⚡";
+export function getOtpCodeEmailSubject(locale: Locale, codeType: "signup" | "recovery"): string {
+  if (locale === "ar") {
+    return codeType === "signup" ? "رمز التحقق لحسابك في قَـبْـض" : "رمز استعادة كلمة المرور في قَـبْـض";
+  }
+  return codeType === "signup" ? "Your Qabdh verification code" : "Your Qabdh password reset code";
 }
 
-export function getMagicLinkEmailHtml(actionUrl: string, locale: Locale): string {
-  const link = safeHref(actionUrl);
+export function getOtpCodeEmailHtml(code: string, locale: Locale): string {
+  const formattedCode = code.replace(/\s/g, "").replace(/(\d{3})(\d{3})/, "$1 $2");
   const content = locale === "ar"
-    ? `<h1 style="margin:0 0 12px;color:#0f172a;font-size:25px;line-height:1.4;">أهلاً بك في قَـبْـض</h1>
-      <p style="margin:0 0 14px;color:#334155;">اضغط الزر أدناه لتسجيل الدخول بأمان إلى حسابك. لا تحتاج إلى كلمة مرور.</p>
-      ${button(actionUrl, "تسجيل الدخول إلى قَـبْـض")}
-      <p style="margin:0 0 18px;padding:14px 16px;border-right:3px solid #d97706;border-radius:8px;background:#fffbeb;color:#475569;font-size:13px;">هذا الرابط صالح لمدة 5 دقائق، ويُستخدم مرة واحدة فقط. إذا لم تطلب تسجيل الدخول، فتجاهل هذه الرسالة.</p>
-      <p style="margin:0 0 6px;color:#64748b;font-size:13px;">إذا لم يعمل الزر، انسخ الرابط التالي والصقه في المتصفح:</p>
-      <p dir="ltr" style="margin:0;word-break:break-all;font-size:12px;"><a href="${link}" style="color:#047857;">${escapeHtml(actionUrl)}</a></p>`
-    : `<h1 style="margin:0 0 12px;color:#0f172a;font-size:25px;line-height:1.4;">Welcome to Qabdh</h1>
-      <p style="margin:0 0 14px;color:#334155;">Use the button below to securely sign in to your account. No password is needed.</p>
-      ${button(actionUrl, "Sign In to Qabdh")}
-      <p style="margin:0 0 18px;padding:14px 16px;border-left:3px solid #d97706;border-radius:8px;background:#fffbeb;color:#475569;font-size:13px;">This link is valid for 5 minutes and can only be used once. If you did not request it, you can ignore this email.</p>
-      <p style="margin:0 0 6px;color:#64748b;font-size:13px;">If the button does not work, copy and paste this link into your browser:</p>
-      <p dir="ltr" style="margin:0;word-break:break-all;font-size:12px;"><a href="${link}" style="color:#047857;">${escapeHtml(actionUrl)}</a></p>`;
-
+    ? `<h1 style="margin:0 0 12px;color:#0f172a;font-size:25px;line-height:1.5;">رمز التحقق لحسابك</h1>
+      <p style="margin:0 0 20px;color:#334155;">استخدم رمز التحقق التالي لتفعيل حسابك في قَـبْـض (صالح لمدة 10 دقائق). لا تشارك هذا الرمز مع أي شخص.</p>
+      <div dir="ltr" style="margin:24px auto;padding:18px 12px;border:2px solid #059669;border-radius:14px;background:#ecfdf5;color:#064e3b;text-align:center;font-size:32px;font-weight:800;letter-spacing:.25em;">${escapeHtml(formattedCode)}</div>
+      <p style="margin:0;color:#64748b;font-size:13px;">إذا لم تطلب إنشاء حساب، فتجاهل هذه الرسالة.</p>`
+    : `<h1 style="margin:0 0 12px;color:#0f172a;font-size:25px;line-height:1.5;">Your verification code</h1>
+      <p style="margin:0 0 20px;color:#334155;">Use this code to verify your Qabdh account. It is valid for 10 minutes. Never share this code with anyone.</p>
+      <div dir="ltr" style="margin:24px auto;padding:18px 12px;border:2px solid #059669;border-radius:14px;background:#ecfdf5;color:#064e3b;text-align:center;font-size:32px;font-weight:800;letter-spacing:.25em;">${escapeHtml(formattedCode)}</div>
+      <p style="margin:0;color:#64748b;font-size:13px;">If you did not request an account, you can ignore this email.</p>`;
   return renderEmail(
     locale,
-    getMagicLinkEmailSubject(locale),
-    locale === "ar" ? "رابط دخول آمن إلى حسابك في قَـبْـض." : "Your secure sign-in link for Qabdh.",
+    getOtpCodeEmailSubject(locale, "signup"),
+    locale === "ar" ? "رمز التحقق الآمن لحسابك في قَـبْـض." : "Your secure Qabdh verification code.",
     content,
+    { externalBranding: false },
+  );
+}
+
+export function getPasswordResetEmailSubject(locale: Locale): string {
+  return locale === "ar" ? "رمز إعادة تعيين كلمة المرور في قَـبْـض" : "Your Qabdh password reset code";
+}
+
+export function getPasswordResetEmailHtml(code: string, locale: Locale): string {
+  const formattedCode = code.replace(/\s/g, "").replace(/(\d{3})(\d{3})/, "$1 $2");
+  const content = locale === "ar"
+    ? `<h1 style="margin:0 0 12px;color:#0f172a;font-size:25px;line-height:1.5;">إعادة تعيين كلمة المرور</h1>
+      <p style="margin:0 0 20px;color:#334155;">استخدم الرمز التالي لإعادة تعيين كلمة المرور في قَـبْـض. الرمز صالح لمدة 10 دقائق، ولا تشاركه مع أي شخص.</p>
+      <div dir="ltr" style="margin:24px auto;padding:18px 12px;border:2px solid #059669;border-radius:14px;background:#ecfdf5;color:#064e3b;text-align:center;font-size:32px;font-weight:800;letter-spacing:.25em;">${escapeHtml(formattedCode)}</div>
+      <p style="margin:0;color:#64748b;font-size:13px;">إذا لم تطلب تغيير كلمة المرور، تجاهل الرسالة وحافظ على أمان حسابك.</p>`
+    : `<h1 style="margin:0 0 12px;color:#0f172a;font-size:25px;line-height:1.5;">Reset your password</h1>
+      <p style="margin:0 0 20px;color:#334155;">Use this code to reset your Qabdh password. It is valid for 10 minutes. Never share it with anyone.</p>
+      <div dir="ltr" style="margin:24px auto;padding:18px 12px;border:2px solid #059669;border-radius:14px;background:#ecfdf5;color:#064e3b;text-align:center;font-size:32px;font-weight:800;letter-spacing:.25em;">${escapeHtml(formattedCode)}</div>
+      <p style="margin:0;color:#64748b;font-size:13px;">If you did not request a password change, ignore this email and keep your account secure.</p>`;
+  return renderEmail(
+    locale,
+    getPasswordResetEmailSubject(locale),
+    locale === "ar" ? "رمز إعادة تعيين كلمة المرور." : "Your password reset code.",
+    content,
+    { externalBranding: false },
   );
 }
 

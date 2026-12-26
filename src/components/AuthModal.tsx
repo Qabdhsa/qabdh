@@ -1,53 +1,26 @@
 "use client";
 
-import { LoaderCircle, Mail, X } from "lucide-react";
+/* eslint-disable react-hooks/set-state-in-effect */
+
 import { FormEvent, useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
-import { decryptAuthHandoff, type EncryptedAuthHandoff } from "@/lib/auth-handoff-crypto";
-import { createClient } from "@/lib/supabase/client";
+import { Eye, EyeOff, LoaderCircle, LockKeyhole, Mail, UserRound, X } from "lucide-react";
 import type { Locale } from "@/types/document";
 
-type AuthStatus = {
-  kind: "success" | "error";
-  message: string;
-};
+type Step = "signin" | "signup" | "otp" | "forgot" | "reset";
+type OtpType = "signup" | "recovery";
+type Feedback = { kind: "error" | "success"; message: string };
+type PendingAuth = { email: string; type: OtpType; resendAt: number };
 
-type HandoffPollResponse =
-  | { status: "pending" }
-  | { status: "ready"; encryptedSession: EncryptedAuthHandoff };
+const pendingStorageKey = "qabdh_pending_auth_otp";
 
-function createHandoffToken(): string {
-  return Array.from(crypto.getRandomValues(new Uint8Array(32)), (byte) =>
-    byte.toString(16).padStart(2, "0"),
-  ).join("");
-}
-
-function isHandoffPollResponse(value: unknown): value is HandoffPollResponse {
-  if (typeof value !== "object" || value === null || !("status" in value)) return false;
-  if (value.status === "pending") return true;
+function isPendingAuth(value: unknown): value is PendingAuth {
+  if (typeof value !== "object" || value === null) return false;
   return (
-    value.status === "ready" &&
-    "encryptedSession" in value &&
-    typeof value.encryptedSession === "object" &&
-    value.encryptedSession !== null &&
-    "iv" in value.encryptedSession &&
-    typeof value.encryptedSession.iv === "string" &&
-    "ciphertext" in value.encryptedSession &&
-    typeof value.encryptedSession.ciphertext === "string"
+    "email" in value && typeof value.email === "string" &&
+    "type" in value && (value.type === "signup" || value.type === "recovery") &&
+    "resendAt" in value && typeof value.resendAt === "number"
   );
-}
-
-async function cancelHandoff(token: string): Promise<void> {
-  try {
-    const response = await fetch("/api/auth/handoff", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ action: "cancel", token }),
-    });
-    if (!response.ok) console.error("Could not cancel auth handoff");
-  } catch (error) {
-    console.error("Could not reach auth handoff cancellation endpoint", error);
-  }
 }
 
 export function AuthModal({
@@ -59,390 +32,516 @@ export function AuthModal({
   onClose: () => void;
   locale: Locale;
 }) {
-  const [email, setEmail] = useState("");
-  const [status, setStatus] = useState<AuthStatus | null>(null);
-  const [loading, setLoading] = useState(false);
-  const [handoffToken, setHandoffToken] = useState<string | null>(null);
-  const [handoffEmail, setHandoffEmail] = useState<string | null>(null);
-  const [waitingForHandoff, setWaitingForHandoff] = useState(false);
-  const [sentEmail, setSentEmail] = useState<string | null>(null);
-  const [resendAt, setResendAt] = useState<number | null>(null);
-  const [resendReady, setResendReady] = useState(false);
-  const [remainingSeconds, setRemainingSeconds] = useState(0);
+  const ar = locale === "ar";
   const router = useRouter();
+  const [step, setStep] = useState<Step>("signin");
+  const [email, setEmail] = useState("");
+  const [fullName, setFullName] = useState("");
+  const [password, setPassword] = useState("");
+  const [showPassword, setShowPassword] = useState(false);
+  const [code, setCode] = useState("");
+  const [otpType, setOtpType] = useState<OtpType>("signup");
+  const [resendAt, setResendAt] = useState(0);
+  const [remainingSeconds, setRemainingSeconds] = useState(0);
+  const [loading, setLoading] = useState(false);
+  const [feedback, setFeedback] = useState<Feedback | null>(null);
 
   useEffect(() => {
-    if (!open || resendAt === null) return;
+    if (!open || step === "otp" || step === "reset") return;
+    try {
+      const saved = localStorage.getItem(pendingStorageKey);
+      if (!saved) return;
+      const pending: unknown = JSON.parse(saved);
+      if (!isPendingAuth(pending)) {
+        localStorage.removeItem(pendingStorageKey);
+        return;
+      }
+      setEmail(pending.email);
+      setOtpType(pending.type);
+      setResendAt(pending.resendAt);
+      setStep("otp");
+      setFeedback(null);
+    } catch (error) {
+      console.error("Could not restore pending auth verification", error);
+    }
+  }, [open, step]);
 
+  useEffect(() => {
+    if (!resendAt) {
+      setRemainingSeconds(0);
+      return;
+    }
     const updateCountdown = () => {
-      const remaining = Math.max(0, Math.ceil((resendAt - Date.now()) / 1000));
-      setRemainingSeconds(remaining);
-      setResendReady(remaining === 0);
+      setRemainingSeconds(Math.max(0, Math.ceil((resendAt - Date.now()) / 1000)));
     };
     updateCountdown();
     const interval = window.setInterval(updateCountdown, 1000);
     return () => window.clearInterval(interval);
-  }, [open, resendAt]);
-
-  useEffect(() => {
-    if (!open || !waitingForHandoff || !handoffToken || !handoffEmail) return;
-
-    const token = handoffToken;
-    const expectedEmail = handoffEmail;
-    let cancelled = false;
-
-    async function pollForHandoff() {
-      const expiresAt = Date.now() + 8 * 60 * 1000;
-      let pollDelay = 2000;
-      try {
-        while (!cancelled && Date.now() < expiresAt) {
-          const response = await fetch("/api/auth/handoff", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ action: "poll", token }),
-          });
-
-          if (cancelled) return;
-          if (response.status === 410) {
-            setStatus({
-              kind: "error",
-              message:
-                locale === "ar"
-                  ? "انتهت صلاحية طلب الدخول. ارجع إلى الجهاز الذي طلبت منه الرابط وأرسل رابطاً جديداً. يفتح الرابط الحساب على الجهاز الذي تستخدمه، أو يكمل الدخول على الجهاز الآخر إذا أبقيت صفحة الدخول مفتوحة."
-                  : "This sign-in request expired. Return to the device where you requested the link and send a new one. The link signs in the device where you open it, or completes sign-in on the other device if its sign-in page is still open.",
-            });
-            setWaitingForHandoff(false);
-            setHandoffToken(null);
-            setHandoffEmail(null);
-            await cancelHandoff(token);
-            return;
-          }
-          if (!response.ok) throw new Error(`Auth handoff polling failed (${response.status})`);
-
-          const result: unknown = await response.json();
-          if (!isHandoffPollResponse(result)) throw new Error("Invalid auth handoff response");
-          if (result.status === "ready") {
-            const payload = await decryptAuthHandoff(token, result.encryptedSession);
-            if (payload.email.toLowerCase() !== expectedEmail) {
-              throw new Error("The sign-in link belongs to a different email");
-            }
-
-            const supabase = createClient();
-            if (!supabase) throw new Error("Authentication is not configured");
-            const { data: userData, error: userError } = await supabase.auth.getUser(payload.accessToken);
-            if (userError) throw userError;
-            if (
-              !userData.user ||
-              userData.user.email?.toLowerCase() !== expectedEmail ||
-              userData.user.id !== payload.userId
-            ) {
-              throw new Error("The verified email does not match the sign-in request");
-            }
-
-            const { error: sessionError } = await supabase.auth.setSession({
-              access_token: payload.accessToken,
-              refresh_token: payload.refreshToken,
-            });
-            if (sessionError) throw sessionError;
-
-            try {
-              const consumeResponse = await fetch("/api/auth/handoff", {
-                method: "POST",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ action: "consume", token }),
-              });
-              if (!consumeResponse.ok) console.error("Could not clear completed auth handoff");
-            } catch (error) {
-              console.error("Could not reach auth handoff cleanup endpoint", error);
-            }
-
-            if (cancelled) return;
-            setWaitingForHandoff(false);
-            setHandoffToken(null);
-            setHandoffEmail(null);
-            setSentEmail(null);
-            setResendAt(null);
-            setResendReady(false);
-            onClose();
-            router.replace(locale === "en" ? "/en/dashboard" : "/dashboard");
-            router.refresh();
-            return;
-          }
-
-          await new Promise((resolve) => setTimeout(resolve, pollDelay));
-          pollDelay = Math.min(Math.round(pollDelay * 1.5), 10000);
-        }
-
-        if (!cancelled) {
-          setStatus({
-            kind: "error",
-            message:
-              locale === "ar"
-                ? "انتهت صلاحية رابط الدخول. أرسل رابطاً جديداً لمتابعة الدخول. وإذا فتحته على جهاز آخر، اترك هذه الصفحة مفتوحة ليكتمل الدخول هنا."
-                : "The sign-in link expired. Send a new link to continue. If you open it on another device, keep this page open to finish signing in here.",
-          });
-          setWaitingForHandoff(false);
-          setHandoffToken(null);
-          setHandoffEmail(null);
-          await cancelHandoff(token);
-        }
-      } catch (error) {
-        if (cancelled) return;
-        console.error("Could not complete cross-device sign-in", error);
-        setStatus({
-          kind: "error",
-          message:
-            locale === "ar"
-              ? "تعذر إكمال الدخول على الكمبيوتر. أرسل رابطاً جديداً وحاول مرة أخرى."
-              : "We couldn't finish sign-in on this computer. Send a new link and try again.",
-        });
-        setWaitingForHandoff(false);
-        setHandoffToken(null);
-        setHandoffEmail(null);
-        await cancelHandoff(token);
-      }
-    }
-
-    void pollForHandoff();
-    return () => {
-      cancelled = true;
-    };
-  }, [handoffEmail, handoffToken, locale, onClose, open, router, waitingForHandoff]);
+  }, [resendAt]);
 
   if (!open) return null;
 
-  async function sendSignInLink() {
+  function setPendingOtp(nextEmail: string, type: OtpType, seconds: number) {
+    const normalizedEmail = nextEmail.trim().toLowerCase();
+    const nextResendAt = Date.now() + Math.max(0, seconds) * 1000;
+    const pending = { email: normalizedEmail, type, resendAt: nextResendAt } satisfies PendingAuth;
+    localStorage.setItem(pendingStorageKey, JSON.stringify(pending));
+    setEmail(normalizedEmail);
+    setOtpType(type);
+    setResendAt(nextResendAt);
+  }
+
+  async function postJson(path: string, payload: Record<string, unknown>) {
+    const response = await fetch(path, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ ...payload, locale }),
+    });
+    const result: unknown = await response.json().catch(() => null);
+    return { response, result };
+  }
+
+  function getErrorCode(result: unknown): string {
+    return typeof result === "object" && result !== null && "error" in result && typeof result.error === "string"
+      ? result.error
+      : "";
+  }
+
+  function messageForError(errorCode: string): string {
+    if (errorCode === "rate_limited") {
+      return ar ? "انتظر انتهاء العداد قبل طلب رمز جديد." : "Wait for the countdown before requesting another code.";
+    }
+    if (errorCode === "account_exists") {
+      return ar ? "هذا البريد مسجل مسبقاً. سجّل الدخول بدلاً من إنشاء حساب جديد." : "This email is already registered. Sign in instead.";
+    }
+    if (errorCode === "invalid_or_expired_code") {
+      return ar ? "الرمز غير صحيح أو انتهت صلاحيته. تحقق منه وحاول مجدداً." : "That code is invalid or expired. Check it and try again.";
+    }
+    if (errorCode === "invalid_credentials") {
+      return ar ? "البريد أو كلمة المرور غير صحيحة." : "The email or password is incorrect.";
+    }
+    if (errorCode === "email_delivery_failed") {
+      return ar ? "تعذر إرسال الرسالة الآن. حاول مجدداً بعد قليل." : "We couldn't send the email. Please try again shortly.";
+    }
+    return ar ? "تعذر إكمال الطلب. حاول مرة أخرى بعد قليل." : "We couldn't complete that request. Please try again shortly.";
+  }
+
+  async function startOtpFlow(type: OtpType) {
     setLoading(true);
-    setStatus(null);
-    let pendingToken: string | null = null;
-
+    setFeedback(null);
     try {
-      const hostname = window.location.hostname.toLowerCase();
-      const isLocalhost = hostname === "localhost" || hostname === "127.0.0.1" || hostname === "::1";
-      const origin = isLocalhost
-        ? process.env.NEXT_PUBLIC_SITE_URL ?? window.location.origin
-        : window.location.origin;
-      const callbackUrl = new URL("/auth/callback", origin);
-      callbackUrl.searchParams.set("locale", locale);
+      const path = type === "signup" ? "/api/auth/signup" : "/api/auth/forgot-password";
+      const payload = type === "signup"
+        ? { email, password, fullName }
+        : { email };
+      const { response, result } = await postJson(path, payload);
+      const errorCode = getErrorCode(result);
+      const cooldownFromResponse =
+        typeof result === "object" && result !== null && "cooldownRemaining" in result &&
+        typeof result.cooldownRemaining === "number"
+          ? result.cooldownRemaining
+          : 60;
 
-      const normalizedEmail = email.trim().toLowerCase();
-      const token = createHandoffToken();
-      pendingToken = token;
-      callbackUrl.searchParams.set("handoff", token);
-
-      const startResponse = await fetch("/api/auth/handoff", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "start", token, email: normalizedEmail }),
-      });
-      if (!startResponse.ok) {
-        await cancelHandoff(token);
-        const message =
-          startResponse.status === 429
-            ? locale === "ar"
-              ? "أرسلت طلبات دخول كثيرة. انتظر قليلاً ثم حاول مرة أخرى."
-              : "Too many sign-in requests. Wait a moment and try again."
-            : locale === "ar"
-              ? "خدمة تسجيل الدخول غير متاحة الآن. حاول مرة أخرى بعد قليل."
-              : "Sign-in is temporarily unavailable. Please try again shortly.";
-        setStatus({ kind: "error", message });
+      if (response.status === 429) {
+        setPendingOtp(email, type, cooldownFromResponse);
+        setStep("otp");
+        setFeedback({ kind: "error", message: messageForError(errorCode) });
+        return;
+      }
+      if (!response.ok) {
+        setFeedback({ kind: "error", message: messageForError(errorCode) });
         return;
       }
 
-      const sendResponse = await fetch("/api/auth/send-magic-link", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          email: normalizedEmail,
-          locale,
-          redirectTo: callbackUrl.toString(),
-        }),
-      });
-      if (!sendResponse.ok) {
-        await cancelHandoff(token);
-        const result: unknown = await sendResponse.json().catch(() => null);
-        const errorCode =
-          typeof result === "object" && result !== null && "error" in result && typeof result.error === "string"
-            ? result.error
-            : "";
-        const message =
-          sendResponse.status === 429
-            ? locale === "ar"
-              ? "أرسلت رابطاً قبل قليل. تقدر تطلب رابطاً جديداً بعد انتهاء العدّ التنازلي."
-              : "A link was sent recently. You can request another when the countdown ends."
-            : errorCode === "email_delivery_failed"
-              ? locale === "ar"
-                ? "تعذر تسليم الرسالة الآن. تحقق من البريد وحاول مرة أخرى بعد قليل."
-                : "We couldn't deliver the email right now. Check the address and try again shortly."
-              : locale === "ar"
-                ? "خدمة تسجيل الدخول غير متاحة الآن. حاول مرة أخرى بعد قليل."
-                : "Sign-in is temporarily unavailable. Please try again shortly.";
-        setStatus({ kind: "error", message });
-        return;
-      }
-
-      setEmail(email.trim());
-      setHandoffToken(token);
-      setHandoffEmail(normalizedEmail);
-      setWaitingForHandoff(true);
-      setSentEmail(email.trim());
-      setResendReady(false);
-      setResendAt(Date.now() + 60 * 1000);
-      if (handoffToken) await cancelHandoff(handoffToken);
-      setStatus({
+      setPendingOtp(email, type, cooldownFromResponse);
+      setCode("");
+      setStep("otp");
+      setFeedback({
         kind: "success",
-        message:
-          locale === "ar"
-            ? "أرسلنا رابط الدخول الآمن إلى:"
-            : "Your secure sign-in link was sent to:",
+        message: ar ? "أرسلنا رمز التحقق إلى بريدك الإلكتروني." : "We sent a verification code to your email.",
       });
     } catch (error) {
-      console.error("Could not send the sign-in link", error);
-      if (pendingToken) await cancelHandoff(pendingToken);
-      setStatus({
-        kind: "error",
-        message:
-          locale === "ar"
-            ? "تعذر الاتصال بخدمة الدخول. حاول مرة أخرى."
-            : "Could not reach the authentication service. Please try again.",
-      });
+      console.error("Could not request an auth verification code", error);
+      setFeedback({ kind: "error", message: ar ? "تعذر الاتصال بالخدمة. حاول مرة أخرى." : "Could not reach the service. Please try again." });
     } finally {
       setLoading(false);
     }
   }
 
-  function submit(event: FormEvent) {
+  async function resendCode() {
+    if (remainingSeconds > 0) return;
+    await startOtpFlow(otpType);
+  }
+
+  async function verifyCode(nextCode = code) {
+    if (!/^\d{6}$/.test(nextCode) || loading) return;
+    setLoading(true);
+    setFeedback(null);
+    try {
+      const { response, result } = await postJson("/api/auth/verify-otp", {
+        email,
+        token: nextCode,
+        type: otpType,
+      });
+      if (!response.ok) {
+        setFeedback({ kind: "error", message: messageForError(getErrorCode(result)) });
+        setCode("");
+        return;
+      }
+      setCode("");
+      if (otpType === "recovery") {
+        setStep("reset");
+        setPassword("");
+        setFeedback({ kind: "success", message: ar ? "تم التحقق. أدخل كلمة المرور الجديدة." : "Verified. Set your new password." });
+        return;
+      }
+      finishAuthentication();
+    } catch (error) {
+      console.error("Could not verify auth code", error);
+      setFeedback({ kind: "error", message: ar ? "تعذر التحقق من الرمز. حاول مرة أخرى." : "Could not verify the code. Please try again." });
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  async function signIn(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    void sendSignInLink();
+    setLoading(true);
+    setFeedback(null);
+    try {
+      const { response, result } = await postJson("/api/auth/login", { email, password });
+      if (!response.ok) {
+        setFeedback({ kind: "error", message: messageForError(getErrorCode(result)) });
+        return;
+      }
+      finishAuthentication();
+    } catch (error) {
+      console.error("Could not sign in", error);
+      setFeedback({ kind: "error", message: ar ? "تعذر تسجيل الدخول. حاول مرة أخرى." : "Could not sign in. Please try again." });
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  async function resetPassword(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setLoading(true);
+    setFeedback(null);
+    try {
+      const { response, result } = await postJson("/api/auth/reset-password", { password });
+      if (!response.ok) {
+        setFeedback({ kind: "error", message: messageForError(getErrorCode(result)) });
+        return;
+      }
+      finishAuthentication();
+    } catch (error) {
+      console.error("Could not reset password", error);
+      setFeedback({ kind: "error", message: ar ? "تعذر تحديث كلمة المرور. حاول مرة أخرى." : "Could not update your password. Please try again." });
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  function finishAuthentication() {
+    localStorage.removeItem(pendingStorageKey);
+    setFeedback(null);
+    onClose();
+    const home = ar ? "/" : "/en";
+    const dashboard = ar ? "/dashboard" : "/en/dashboard";
+    const hasGuestDraft = Boolean(localStorage.getItem("qabdh_document"));
+    const onBuilder = window.location.pathname === "/" || window.location.pathname === "/en";
+    window.location.assign(onBuilder ? window.location.href : hasGuestDraft ? home : dashboard);
+    router.refresh();
   }
 
   function closeModal() {
-    if (handoffToken) void cancelHandoff(handoffToken);
-    setWaitingForHandoff(false);
-    setHandoffToken(null);
-    setHandoffEmail(null);
-    setSentEmail(null);
-    setResendAt(null);
-    setResendReady(false);
-    setRemainingSeconds(0);
-    setStatus(null);
+    setFeedback(null);
     onClose();
   }
 
-  function changeEmail() {
-    if (handoffToken) void cancelHandoff(handoffToken);
-    setWaitingForHandoff(false);
-    setHandoffToken(null);
-    setHandoffEmail(null);
-    setSentEmail(null);
-    setResendAt(null);
-    setResendReady(false);
-    setRemainingSeconds(0);
-    setStatus(null);
-    setEmail("");
+  function switchStep(nextStep: Step) {
+    setStep(nextStep);
+    setFeedback(null);
+    setPassword("");
+    setShowPassword(false);
   }
 
-  const normalizedEmail = email.trim().toLowerCase();
-  const sentEmailNormalized = sentEmail?.trim().toLowerCase();
-  const canSendNewEmail = !sentEmail || normalizedEmail !== sentEmailNormalized;
-  const canResend = sentEmailNormalized === normalizedEmail && resendReady;
+  const fieldClass = "field-input mt-2";
+  const primaryClass = "primary-button mt-4 w-full justify-center text-white";
+  const countdown = `${String(Math.floor(remainingSeconds / 60)).padStart(2, "0")}:${String(remainingSeconds % 60).padStart(2, "0")}`;
+  const passwordInput = (
+    <div className="relative">
+      <LockKeyhole className="absolute start-3 top-5 text-slate-400" size={17} aria-hidden="true" />
+      <input
+        className={`${fieldClass} ps-10 pe-12`}
+        type={showPassword ? "text" : "password"}
+        autoComplete={step === "signin" ? "current-password" : step === "reset" ? "new-password" : "new-password"}
+        minLength={8}
+        maxLength={128}
+        required
+        value={password}
+        onChange={(event) => setPassword(event.target.value)}
+        disabled={loading}
+      />
+      <button
+        type="button"
+        aria-label={showPassword ? (ar ? "إخفاء كلمة المرور" : "Hide password") : (ar ? "إظهار كلمة المرور" : "Show password")}
+        onClick={() => setShowPassword((value) => !value)}
+        className="absolute end-3 top-5 text-slate-500 hover:text-emerald-700"
+      >
+        {showPassword ? <EyeOff size={17} /> : <Eye size={17} />}
+      </button>
+    </div>
+  );
 
   return (
-    <div className="fixed inset-0 z-50 grid place-items-center bg-slate-950/60 p-4" role="dialog" aria-modal="true">
-      <div className="w-full max-w-md rounded-3xl bg-white p-6 shadow-2xl dark:bg-slate-900">
-        <div className="flex items-center justify-between">
+    <div className="fixed inset-0 z-50 grid place-items-center overflow-y-auto bg-slate-950/60 p-4" role="dialog" aria-modal="true">
+      <div className="my-auto w-full max-w-md rounded-3xl bg-white p-6 shadow-2xl dark:bg-slate-900 sm:p-7">
+        <div className="flex items-start justify-between gap-4">
           <div>
-            <h2 className="text-xl font-bold">{locale === "ar" ? "دخول آمن" : "Secure sign in"}</h2>
+            <h2 className="text-xl font-bold text-slate-900 dark:text-white">
+              {step === "otp"
+                ? (ar ? "تحقق من بريدك" : "Verify your email")
+                : step === "forgot"
+                  ? (ar ? "استعادة كلمة المرور" : "Recover password")
+                  : step === "reset"
+                    ? (ar ? "كلمة مرور جديدة" : "New password")
+                    : (ar ? "حسابك في قَـبْـض" : "Your Qabdh account")}
+            </h2>
             <p className="mt-1 text-sm text-slate-500">
-              {locale === "ar" ? "رابط آمن يصلك على بريدك الإلكتروني" : "A secure link sent to your email"}
+              {step === "otp"
+                ? (ar ? "أدخل رمز التحقق المكوّن من 6 أرقام" : "Enter the 6-digit verification code")
+                : step === "reset"
+                  ? (ar ? "اختر كلمة مرور آمنة من 8 أحرف على الأقل" : "Choose a secure password with at least 8 characters")
+                  : (ar ? "دخول سريع وآمن ببريدك وكلمة المرور" : "Secure sign-in with your email and password")}
             </p>
           </div>
-          <button onClick={closeModal} className="icon-button" aria-label="Close"><X size={18} /></button>
+          <button onClick={closeModal} className="icon-button shrink-0" aria-label={ar ? "إغلاق" : "Close"}>
+            <X size={18} />
+          </button>
         </div>
-        <form onSubmit={submit} className="mt-6">
-          <label className="field-label" htmlFor="auth-email">{locale === "ar" ? "البريد الإلكتروني" : "Email"}</label>
-          <div className="relative mt-2">
-            <Mail className="absolute start-3 top-3.5 text-slate-400" size={18} />
-            <input
-              id="auth-email"
-              type="email"
-              autoComplete="email"
-              autoCapitalize="none"
-              dir="ltr"
-              required
-              value={email}
-              onChange={(event) => setEmail(event.target.value)}
-              className="field-input ps-10"
-              disabled={loading}
-            />
+
+        {(step === "signin" || step === "signup") && (
+          <div className="mt-6 grid grid-cols-2 rounded-xl bg-slate-100 p-1 dark:bg-slate-800" role="tablist">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={step === "signin"}
+              onClick={() => switchStep("signin")}
+              className={`rounded-lg px-3 py-2 text-sm font-bold transition ${step === "signin" ? "bg-white text-emerald-800 shadow-sm dark:bg-slate-700 dark:text-emerald-200" : "text-slate-500"}`}
+            >
+              {ar ? "تسجيل الدخول" : "Sign in"}
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={step === "signup"}
+              onClick={() => switchStep("signup")}
+              className={`rounded-lg px-3 py-2 text-sm font-bold transition ${step === "signup" ? "bg-white text-emerald-800 shadow-sm dark:bg-slate-700 dark:text-emerald-200" : "text-slate-500"}`}
+            >
+              {ar ? "إنشاء حساب" : "Create account"}
+            </button>
           </div>
-          {canSendNewEmail && (
-            <button type="submit" disabled={loading} className="primary-button mt-4 w-full justify-center">
+        )}
+
+        {(step === "signin" || step === "signup") && (
+          <form
+            className="mt-5"
+            onSubmit={(event) => {
+              if (step === "signin") void signIn(event);
+              else {
+                event.preventDefault();
+                void startOtpFlow("signup");
+              }
+            }}
+          >
+            {step === "signup" && (
+              <label className="field-label block">
+                {ar ? "الاسم أو اسم النشاط" : "Your name or business"}
+                <span className="relative block">
+                  <UserRound className="absolute start-3 top-5 text-slate-400" size={17} aria-hidden="true" />
+                  <input
+                    className={`${fieldClass} ps-10`}
+                    autoComplete="name"
+                    minLength={2}
+                    maxLength={120}
+                    required
+                    value={fullName}
+                    onChange={(event) => setFullName(event.target.value)}
+                    disabled={loading}
+                  />
+                </span>
+              </label>
+            )}
+            <label className="field-label mt-4 block">
+              {ar ? "البريد الإلكتروني" : "Email"}
+              <span className="relative block">
+                <Mail className="absolute start-3 top-5 text-slate-400" size={17} aria-hidden="true" />
+                <input
+                  type="email"
+                  autoComplete="email"
+                  autoCapitalize="none"
+                  dir="ltr"
+                  className={`${fieldClass} ps-10`}
+                  required
+                  value={email}
+                  onChange={(event) => setEmail(event.target.value)}
+                  disabled={loading}
+                />
+              </span>
+            </label>
+            <label className="field-label mt-4 block">
+              {ar ? "كلمة المرور" : "Password"}
+              {passwordInput}
+            </label>
+            {step === "signin" && (
+              <button
+                type="button"
+                onClick={() => switchStep("forgot")}
+                className="mt-3 text-sm font-semibold text-emerald-700 underline dark:text-emerald-300"
+              >
+                {ar ? "نسيت كلمة المرور؟" : "Forgot password?"}
+              </button>
+            )}
+            {step === "signup" && (
+              <p className="mt-2 text-xs text-slate-500">
+                {ar ? "يجب أن تتكون كلمة المرور من 8 أحرف على الأقل." : "Password must be at least 8 characters."}
+              </p>
+            )}
+            <button type="submit" disabled={loading} className={primaryClass}>
               {loading && <LoaderCircle size={16} className="animate-spin" aria-hidden="true" />}
               {loading
-                ? locale === "ar" ? "جاري إرسال الرابط الآمن..." : "Sending your secure link..."
-                : locale === "ar" ? "إرسال رابط الدخول" : "Send sign-in link"}
+                ? (ar ? "جارٍ المعالجة..." : "Please wait...")
+                : step === "signup"
+                  ? (ar ? "إنشاء حساب" : "Create account")
+                  : (ar ? "تسجيل الدخول" : "Sign in")}
             </button>
-          )}
-          <p className="mt-3 text-center text-xs text-slate-500">
-            {locale === "ar" ? "بدون كلمة مرور — سنرسل لك رابط دخول فوري وآمن" : "No password — we’ll email you a secure sign-in link"}
-          </p>
-        </form>
-        {status && (
+          </form>
+        )}
+
+        {step === "forgot" && (
+          <form
+            className="mt-6"
+            onSubmit={(event) => {
+              event.preventDefault();
+              void startOtpFlow("recovery");
+            }}
+          >
+            <label className="field-label block">
+              {ar ? "البريد الإلكتروني" : "Email"}
+              <span className="relative block">
+                <Mail className="absolute start-3 top-5 text-slate-400" size={17} aria-hidden="true" />
+                <input
+                  type="email"
+                  autoComplete="email"
+                  autoCapitalize="none"
+                  dir="ltr"
+                  className={`${fieldClass} ps-10`}
+                  required
+                  value={email}
+                  onChange={(event) => setEmail(event.target.value)}
+                  disabled={loading}
+                />
+              </span>
+            </label>
+            <button type="submit" disabled={loading} className={primaryClass}>
+              {loading && <LoaderCircle size={16} className="animate-spin" aria-hidden="true" />}
+              {ar ? "إرسال رمز الاستعادة" : "Send recovery code"}
+            </button>
+            <button type="button" onClick={() => switchStep("signin")} className="mt-4 w-full text-center text-sm font-semibold text-slate-600 underline dark:text-slate-300">
+              {ar ? "العودة لتسجيل الدخول" : "Back to sign in"}
+            </button>
+          </form>
+        )}
+
+        {step === "otp" && (
+          <form
+            className="mt-6"
+            onSubmit={(event) => {
+              event.preventDefault();
+              void verifyCode();
+            }}
+          >
+            <p className="mb-4 text-center text-sm font-semibold text-slate-700 dark:text-slate-200" dir="ltr">{email}</p>
+            <label className="field-label block text-center">
+              {ar ? "رمز التحقق" : "Verification code"}
+              <input
+                type="text"
+                inputMode="numeric"
+                autoComplete="one-time-code"
+                pattern="[0-9]{6}"
+                maxLength={6}
+                dir="ltr"
+                aria-label={ar ? "رمز التحقق المكون من 6 أرقام" : "6-digit verification code"}
+                className="field-input mt-2 text-center font-mono text-2xl font-extrabold tracking-[0.35em]"
+                value={code}
+                onChange={(event) => {
+                  const nextCode = event.target.value.replace(/\D/g, "").slice(0, 6);
+                  setCode(nextCode);
+                  if (nextCode.length === 6) void verifyCode(nextCode);
+                }}
+                disabled={loading}
+              />
+            </label>
+            <div className="mt-4 text-center text-sm text-slate-500" role="status" aria-live="polite">
+              {remainingSeconds > 0
+                ? (ar
+                    ? `إعادة إرسال الرمز بعد ${countdown}`
+                    : `Resend code in ${countdown}`)
+                : null}
+            </div>
+            {remainingSeconds === 0 && (
+              <button
+                type="button"
+                disabled={loading}
+                onClick={() => void resendCode()}
+                className={`${primaryClass} mt-3`}
+              >
+                {loading && <LoaderCircle size={16} className="animate-spin" aria-hidden="true" />}
+                {ar ? "إعادة إرسال الرمز" : "Resend code"}
+              </button>
+            )}
+            <button
+              type="button"
+              disabled={loading}
+              onClick={() => {
+                localStorage.removeItem(pendingStorageKey);
+                setCode("");
+                switchStep(otpType === "signup" ? "signup" : "forgot");
+              }}
+              className="mt-4 w-full text-center text-sm font-semibold text-slate-600 underline dark:text-slate-300"
+            >
+              {ar ? "تغيير البريد الإلكتروني" : "Change email"}
+            </button>
+          </form>
+        )}
+
+        {step === "reset" && (
+          <form className="mt-6" onSubmit={(event) => void resetPassword(event)}>
+            <label className="field-label block">
+              {ar ? "كلمة المرور الجديدة" : "New password"}
+              {passwordInput}
+            </label>
+            <button type="submit" disabled={loading} className={primaryClass}>
+              {loading && <LoaderCircle size={16} className="animate-spin" aria-hidden="true" />}
+              {ar ? "حفظ كلمة المرور" : "Save password"}
+            </button>
+          </form>
+        )}
+
+        {feedback && (
           <p
-            role={status.kind === "error" ? "alert" : "status"}
+            role={feedback.kind === "error" ? "alert" : "status"}
             className={`mt-4 rounded-xl p-3 text-sm ${
-              status.kind === "error"
+              feedback.kind === "error"
                 ? "bg-red-50 text-red-800 dark:bg-red-950 dark:text-red-200"
                 : "bg-emerald-50 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-200"
             }`}
           >
-            {status.message}
+            {feedback.message}
           </p>
-        )}
-        {sentEmail && sentEmailNormalized === normalizedEmail && (
-          <div className="mt-3 rounded-xl border border-emerald-200 bg-emerald-50 p-4 text-center text-sm text-emerald-900 dark:border-emerald-900 dark:bg-emerald-950 dark:text-emerald-100">
-            <p className="font-bold" dir="ltr">{sentEmail}</p>
-            <p className="mt-1 text-xs">
-              {locale === "ar" ? "افتح بريدك واضغط رابط الدخول. يمكنك فتح:" : "Open your inbox and use the sign-in link. Open:"}
-            </p>
-            <div className="mt-2 flex justify-center gap-3 text-xs font-semibold">
-              <a href="https://mail.google.com" target="_blank" rel="noreferrer" className="underline">Gmail</a>
-              <a href="https://outlook.live.com/mail" target="_blank" rel="noreferrer" className="underline">Outlook</a>
-              <a href={`mailto:${encodeURIComponent(sentEmail)}`} className="underline">{locale === "ar" ? "تطبيق البريد" : "Mail app"}</a>
-            </div>
-          </div>
-        )}
-        {sentEmail && sentEmailNormalized === normalizedEmail && !resendReady && (
-          <p className="mt-3 text-center text-xs text-slate-500" role="status">
-            {locale === "ar"
-              ? `يمكنك إعادة إرسال الرابط بعد ${remainingSeconds} ثانية`
-              : `You can resend the link in ${remainingSeconds}s`}
-          </p>
-        )}
-        {canResend && (
-          <button
-            type="button"
-            onClick={() => void sendSignInLink()}
-            disabled={loading}
-            className="secondary-button mt-3 w-full justify-center"
-          >
-            {loading
-              ? locale === "ar"
-                ? "جارٍ الإرسال..."
-                : "Sending..."
-              : locale === "ar"
-                ? "إعادة إرسال الرابط"
-                : "Resend link"}
-          </button>
-        )}
-        {sentEmail && sentEmailNormalized === normalizedEmail && (
-          <button type="button" onClick={changeEmail} className="mt-3 w-full text-center text-sm font-semibold text-slate-600 underline dark:text-slate-300">
-            {locale === "ar" ? "تعديل البريد الإلكتروني" : "Change email"}
-          </button>
         )}
       </div>
     </div>
   );
 }
-

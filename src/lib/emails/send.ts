@@ -3,8 +3,10 @@ import "server-only";
 import { Resend } from "resend";
 import { createAdminSupabase } from "@/lib/supabase/admin";
 import {
-  getMagicLinkEmailHtml,
-  getMagicLinkEmailSubject,
+  getOtpCodeEmailHtml,
+  getOtpCodeEmailSubject,
+  getPasswordResetEmailHtml,
+  getPasswordResetEmailSubject,
   getProUpgradeEmailHtml,
   getWelcomeEmailHtml,
 } from "@/lib/emails/templates";
@@ -21,11 +23,12 @@ function getResend(): Resend | null {
   return apiKey ? new Resend(apiKey) : null;
 }
 
-export async function sendMagicLinkEmail(
+export async function sendOtpCodeEmail(
   to: string,
-  actionUrl: string,
+  code: string,
   locale: Locale,
-  requestId: string,
+  eventId: string,
+  codeType: "signup" | "recovery",
 ): Promise<MailResult> {
   const resend = getResend();
   if (!resend) return { sent: false, error: "RESEND_API_KEY is not configured" };
@@ -35,18 +38,49 @@ export async function sendMagicLinkEmail(
       {
         from: sender,
         to,
-        subject: getMagicLinkEmailSubject(locale),
-        html: getMagicLinkEmailHtml(actionUrl, locale),
+        subject: getOtpCodeEmailSubject(locale, codeType),
+        html: getOtpCodeEmailHtml(code, locale),
       },
-      { idempotencyKey: `magic-link-${requestId}` },
+      { idempotencyKey: `auth-otp-${eventId}` },
     );
     if (error) {
-      console.error("Resend could not deliver a magic link", error.message);
+      console.error("Resend could not deliver an auth OTP", error.message);
       return { sent: false, error: error.message };
     }
   } catch (error) {
     const message = error instanceof Error ? error.message : "Resend request failed";
-    console.error("Resend request for a magic link failed", message);
+    console.error("Resend request for an auth OTP failed", message);
+    return { sent: false, error: message };
+  }
+  return { sent: true };
+}
+
+export async function sendPasswordResetEmail(
+  to: string,
+  code: string,
+  locale: Locale,
+  eventId: string,
+): Promise<MailResult> {
+  const resend = getResend();
+  if (!resend) return { sent: false, error: "RESEND_API_KEY is not configured" };
+
+  try {
+    const { error } = await resend.emails.send(
+      {
+        from: sender,
+        to,
+        subject: getPasswordResetEmailSubject(locale),
+        html: getPasswordResetEmailHtml(code, locale),
+      },
+      { idempotencyKey: `password-reset-otp-${eventId}` },
+    );
+    if (error) {
+      console.error("Resend could not deliver a password reset OTP", error.message);
+      return { sent: false, error: error.message };
+    }
+  } catch (error) {
+    const message = error instanceof Error ? error.message : "Resend request failed";
+    console.error("Resend request for a password reset OTP failed", message);
     return { sent: false, error: message };
   }
   return { sent: true };

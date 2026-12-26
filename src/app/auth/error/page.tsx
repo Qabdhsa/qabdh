@@ -8,10 +8,10 @@ export default function AuthErrorPage() {
           تعذر تسجيل الدخول · Sign-in failed
         </h1>
         <p className="mt-4 text-slate-600 dark:text-slate-300">
-          قد يكون رابط الدخول منتهي الصلاحية أو استُخدم سابقاً. ارجع إلى قَـبْـض واطلب رابطاً جديداً.
+          تعذر إكمال تسجيل الدخول. ارجع إلى قَـبْـض وحاول مرة أخرى أو أعد تعيين كلمة المرور.
           <br />
           <span lang="en" dir="ltr" className="mt-2 inline-block">
-            This sign-in link may have expired or already been used. Return to Qabdh and request a new link.
+            We could not complete sign-in. Return to Qabdh and try again or reset your password.
           </span>
         </p>
         <div className="mt-6 flex justify-center gap-3">

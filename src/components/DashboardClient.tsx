@@ -360,7 +360,7 @@ export function DashboardClient({ locale, freeMonthlyExports = 3, proPricing = {
       ) : !signedIn ? (
         <section className="dashboard-section mt-8 text-center">
           <h2>{ar ? "سجّل الدخول لعرض مستنداتك" : "Sign in to view your documents"}</h2>
-          <p className="mt-2 text-sm text-slate-500">{ar ? "يمكنك استخدام الرابط السحري من زر الدخول." : "Use the magic link from the sign-in button."}</p>
+          <p className="mt-2 text-sm text-slate-500">{ar ? "سجّل الدخول ببريدك الإلكتروني وكلمة المرور." : "Sign in with your email and password."}</p>
         </section>
       ) : (
         <>

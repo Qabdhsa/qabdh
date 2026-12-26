@@ -6,7 +6,7 @@ const nextConfig: NextConfig = {
       {
         source: "/:path*",
         has: [{ type: "host", value: "qabdh.vercel.app" }],
-        destination: "https://qabdh.site/:path*",
+        destination: "https://www.qabdh.site/:path*",
         permanent: true,
       },
     ];

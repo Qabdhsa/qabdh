@@ -4,7 +4,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { encryptAuthHandoff } from "@/lib/auth-handoff-crypto";
 
 const cookieName = "qabdh_auth_handoff";
-const handoffLifetimeSeconds = 30 * 60;
+const handoffLifetimeSeconds = 8 * 60;
 const handoffTokenPattern = /^[a-f0-9]{64}$/;
 const noStoreHeaders = { "Cache-Control": "no-store, max-age=0" };
 

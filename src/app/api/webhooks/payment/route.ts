@@ -1,6 +1,7 @@
 import { createHmac, timingSafeEqual } from "crypto";
 import { NextRequest, NextResponse } from "next/server";
 import { createClient } from "@supabase/supabase-js";
+import { sendProUpgradeEmail } from "@/lib/emails/send";
 
 function verifyPaddle(raw: string, signature: string | null, secret: string): boolean {
   if (!signature) return false;
@@ -72,15 +73,38 @@ export async function POST(request: NextRequest) {
     subscription_end_date: subscriptionEnd ?? null,
   };
   const query = userId
-    ? supabase.from("profiles").update(update).eq("id", userId)
+    ? supabase.from("profiles").select("id,email,plan_tier,subscription_end_date,preferred_locale").eq("id", userId).maybeSingle()
     : email
-      ? supabase.from("profiles").update(update).eq("email", email)
+      ? supabase.from("profiles").select("id,email,plan_tier,subscription_end_date,preferred_locale").eq("email", email).maybeSingle()
       : null;
   if (!query) return NextResponse.json({ error: "No customer identity" }, { status: 400 });
-  const { error } = await query;
-  if (error) {
-    console.error("Profile upgrade failed", error);
+  const { data: profile, error: lookupError } = await query;
+  if (lookupError || !profile) {
+    console.error("Payment profile lookup failed", lookupError);
+    return NextResponse.json({ error: "Customer profile not found" }, { status: 404 });
+  }
+  const hadActivePro = profile.plan_tier === "pro" &&
+    (!profile.subscription_end_date || new Date(profile.subscription_end_date).getTime() > Date.now());
+  const { error: updateError } = await supabase.from("profiles").update(update).eq("id", profile.id);
+  if (updateError) {
+    console.error("Profile upgrade failed", updateError);
     return NextResponse.json({ error: "Profile upgrade failed" }, { status: 500 });
+  }
+
+  if (!hadActivePro) {
+    try {
+      const emailResult = await sendProUpgradeEmail(
+        profile.id,
+        profile.email,
+        subscriptionEnd ?? null,
+        profile.preferred_locale === "en" ? "en" : "ar",
+      );
+      if (!emailResult.sent && emailResult.error !== "Email event is already sent or being delivered") {
+        console.error("Could not send payment-triggered Pro upgrade email", emailResult.error);
+      }
+    } catch (emailError) {
+      console.error("Payment-triggered Pro upgrade email request failed", emailError);
+    }
   }
   return NextResponse.json({ received: true });
 }

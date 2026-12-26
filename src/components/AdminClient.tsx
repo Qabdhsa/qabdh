@@ -220,13 +220,15 @@ export function AdminClient({ role, actorEmail, profiles, documents, templates, 
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(body),
       });
-      const result = (await response.json()) as { error?: string; success?: boolean };
+      const result = (await response.json()) as { error?: string; success?: boolean; emailWarning?: string };
       if (!response.ok || !result.success) {
         setToast(result.error ?? "تعذر تنفيذ العملية.");
         return;
       }
-      setToast("تم الحفظ بنجاح.");
-      window.setTimeout(() => window.location.reload(), 700);
+      setToast(result.emailWarning === "pro_email_delivery_failed"
+        ? "تم تحديث الخطة، لكن تعذر إرسال رسالة التفعيل."
+        : "تم الحفظ بنجاح.");
+      window.setTimeout(() => window.location.reload(), result.emailWarning ? 2500 : 700);
     } catch {
       setToast("تعذر الاتصال بالخادم. حاول مرة أخرى.");
     }

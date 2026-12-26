@@ -42,6 +42,45 @@ import type {
 } from "@/types/document";
 
 const STORAGE_KEY = "qabdh_document";
+const SYNCED_DRAFT_KEY_PREFIX = "qabdh_synced_draft_";
+const DRAFT_OWNER_KEY = "qabdh_document_owner";
+
+function isMeaningfulDraft(data: DocumentData): boolean {
+  const senderDefaults = ["اسم نشاطك", "Your Business"];
+  const clientDefaults = ["اسم العميل", "Client name"];
+  const itemDefaults = ["خدمة تصميم احترافية", "Professional design service"];
+  const notesDefaults = ["شكراً لتعاملك معنا.", "Thank you for your business."];
+  const termsDefaults = [
+    "عرض السعر صالح لمدة 7 أيام. يُدفع 50% مقدم والباقي عند التسليم.",
+    "Quotation valid for 7 days. 50% advance payment and balance upon delivery.",
+  ];
+
+  return (
+    (!senderDefaults.includes(data.sender.name) && Boolean(data.sender.name.trim())) ||
+    Boolean(data.sender.company || data.sender.phone || data.sender.email || data.sender.iban || data.sender.bank || data.sender.payment || data.sender.logo) ||
+    (data.sender.city !== "الرياض" && data.sender.city !== "Riyadh") ||
+    (!clientDefaults.includes(data.client.name) && Boolean(data.client.name.trim())) ||
+    Boolean(data.client.company || data.client.phone || data.client.email || data.client.city) ||
+    data.items.length !== 1 ||
+    data.items.some((item) =>
+      (Boolean(item.description.trim()) && !itemDefaults.includes(item.description)) ||
+      item.quantity !== 1 ||
+      item.unitPrice !== 1500,
+    ) ||
+    data.type !== "quotation" ||
+    data.discount !== 0 ||
+    data.vatEnabled ||
+    (Boolean(data.notes.trim()) && !notesDefaults.includes(data.notes)) ||
+    (Boolean(data.terms.trim()) && !termsDefaults.includes(data.terms)) ||
+    data.template !== "emerald" ||
+    data.accent !== "#059669"
+  );
+}
+
+async function hashDraft(value: string): Promise<string> {
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value));
+  return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("");
+}
 
 export function DocumentBuilder({ locale, aiEnabled = true, freeMonthlyExports = 3 }: { locale: Locale; aiEnabled?: boolean; freeMonthlyExports?: number }) {
   const t = getDictionary(locale);
@@ -58,6 +97,7 @@ export function DocumentBuilder({ locale, aiEnabled = true, freeMonthlyExports =
   const [saveStatus, setSaveStatus] = useState("");
   const [fullscreen, setFullscreen] = useState(false);
   const [plan, setPlan] = useState<PlanTier>("free");
+  const [authenticatedUserId, setAuthenticatedUserId] = useState<string | null>(null);
   const previewRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -72,39 +112,148 @@ export function DocumentBuilder({ locale, aiEnabled = true, freeMonthlyExports =
       setData(createDefaultDocument(locale));
     }
     setPlan((localStorage.getItem("qabdh_plan_tier") as PlanTier) === "pro" ? "pro" : "free");
-    async function syncProfile() {
-      const supabase = createClient();
-      if (!supabase) return;
-      const { data: auth } = await supabase.auth.getUser();
-      if (!auth.user) return;
-      const { data: profile } = await supabase
-        .from("profiles")
-        .select("business_name, logo_url, iban, plan_tier, subscription_end_date")
-        .eq("id", auth.user.id)
-        .maybeSingle();
-      if (profile) {
-        const isPro = profile.plan_tier === "pro" &&
-          (!profile.subscription_end_date || new Date(profile.subscription_end_date).getTime() > Date.now());
-        setPlan(isPro ? "pro" : "free");
-        localStorage.setItem("qabdh_plan_tier", isPro ? "pro" : "free");
-        setData((current) => ({
-          ...current,
-          sender: {
-            ...current.sender,
-            name: profile.business_name || current.sender.name,
-            logo: profile.logo_url || current.sender.logo,
-            iban: profile.iban || current.sender.iban,
-          },
-        }));
-      }
-    }
-    syncProfile();
     setHydrated(true);
   }, [locale]);
 
   useEffect(() => {
+    const configuredSupabase = createClient();
+    if (!configuredSupabase) return;
+    const supabase = configuredSupabase;
+    let active = true;
+    let authEventReceived = false;
+    const { data: listener } = supabase.auth.onAuthStateChange((_event, session) => {
+      authEventReceived = true;
+      if (active) setAuthenticatedUserId(session?.user.id ?? null);
+    });
+
+    const refreshAuthState = () => {
+      if (document.visibilityState === "hidden") return;
+      void supabase.auth.getSession().then(({ data, error }) => {
+        if (error) {
+          console.error("Could not refresh document-builder session", error);
+          return;
+        }
+        if (active) setAuthenticatedUserId(data.session?.user.id ?? null);
+      }).catch((error: unknown) => {
+        console.error("Could not refresh document-builder auth state", error);
+      });
+    };
+    window.addEventListener("focus", refreshAuthState);
+    document.addEventListener("visibilitychange", refreshAuthState);
+
+    void supabase.auth.getSession().then(({ data, error }) => {
+      if (error) console.error("Could not load document-builder session", error);
+      if (active && !authEventReceived) setAuthenticatedUserId(data.session?.user.id ?? null);
+    }).catch((error: unknown) => {
+      console.error("Could not load document-builder auth state", error);
+    });
+
+    return () => {
+      active = false;
+      listener.subscription.unsubscribe();
+      window.removeEventListener("focus", refreshAuthState);
+      document.removeEventListener("visibilitychange", refreshAuthState);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!authenticatedUserId) {
+      setPlan("free");
+      return;
+    }
+    const configuredSupabase = createClient();
+    if (!configuredSupabase) return;
+    const supabase = configuredSupabase;
+    let active = true;
+
+    async function loadProfile() {
+      const { data: profile, error } = await supabase
+        .from("profiles")
+        .select("business_name, logo_url, iban, plan_tier, subscription_end_date")
+        .eq("id", authenticatedUserId)
+        .maybeSingle();
+      if (error) {
+        console.error("Could not load document-builder profile", error);
+        return;
+      }
+      if (!active || !profile) return;
+      const isPro = profile.plan_tier === "pro" &&
+        (!profile.subscription_end_date || new Date(profile.subscription_end_date).getTime() > Date.now());
+      setPlan(isPro ? "pro" : "free");
+      localStorage.setItem("qabdh_plan_tier", isPro ? "pro" : "free");
+      setData((current) => ({
+        ...current,
+        sender: {
+          ...current.sender,
+          name: profile.business_name || current.sender.name,
+          logo: profile.logo_url || current.sender.logo,
+          iban: profile.iban || current.sender.iban,
+        },
+      }));
+    }
+
+    void loadProfile().catch((error: unknown) => {
+      console.error("Could not load document-builder profile", error);
+    });
+    return () => {
+      active = false;
+    };
+  }, [authenticatedUserId]);
+
+  useEffect(() => {
     if (hydrated) localStorage.setItem(STORAGE_KEY, JSON.stringify(data));
   }, [data, hydrated]);
+
+  useEffect(() => {
+    if (!hydrated || !authenticatedUserId || !isMeaningfulDraft(data)) return;
+    const configuredSupabase = createClient();
+    if (!configuredSupabase) return;
+    const supabase = configuredSupabase;
+    let active = true;
+    const snapshot = JSON.stringify(data);
+    const markerKey = `${SYNCED_DRAFT_KEY_PREFIX}${authenticatedUserId}`;
+
+    async function syncGuestDraft() {
+      const currentOwner = localStorage.getItem(DRAFT_OWNER_KEY);
+      if (currentOwner && currentOwner !== authenticatedUserId) return;
+      const fingerprint = await hashDraft(snapshot);
+      if (!active || localStorage.getItem(markerKey) === fingerprint) return;
+      const { data: auth, error: authError } = await supabase.auth.getUser();
+      if (authError) throw authError;
+      if (!auth.user || auth.user.id !== authenticatedUserId) return;
+
+      const totals = calculateTotals(data);
+      const { error } = await supabase.from("documents").upsert(
+        {
+          user_id: authenticatedUserId,
+          doc_type: data.type,
+          doc_number: data.number,
+          client_data: data.client,
+          items: data.items,
+          document_data: data,
+          guest_draft_key: "qabdh_document",
+          subtotal: totals.subtotal,
+          vat_amount: totals.vatAmount,
+          total: totals.total,
+          currency: data.currency,
+          status: "draft",
+        },
+        { onConflict: "user_id,guest_draft_key" },
+      );
+      if (error) throw error;
+      if (active) {
+        localStorage.setItem(markerKey, fingerprint);
+        localStorage.setItem(DRAFT_OWNER_KEY, authenticatedUserId);
+      }
+    }
+
+    void syncGuestDraft().catch((error: unknown) => {
+      console.error("Could not sync guest draft to the account", error);
+    });
+    return () => {
+      active = false;
+    };
+  }, [authenticatedUserId, data, hydrated]);
 
   function updateData<K extends keyof DocumentData>(key: K, value: DocumentData[K]) {
     setData((current) => ({ ...current, [key]: value }));
@@ -282,6 +431,7 @@ export function DocumentBuilder({ locale, aiEnabled = true, freeMonthlyExports =
       currency: data.currency,
       status: "draft",
     });
+    if (!error) localStorage.setItem(DRAFT_OWNER_KEY, auth.user.id);
     setSaveStatus(
       error
         ? error.message

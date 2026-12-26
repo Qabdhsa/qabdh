@@ -1,10 +1,10 @@
 "use client";
 
-import { Mail, X } from "lucide-react";
+import { LoaderCircle, Mail, X } from "lucide-react";
 import { FormEvent, useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { decryptAuthHandoff, type EncryptedAuthHandoff } from "@/lib/auth-handoff-crypto";
-import { createClient, createEmailLinkClient } from "@/lib/supabase/client";
+import { createClient } from "@/lib/supabase/client";
 import type { Locale } from "@/types/document";
 
 type AuthStatus = {
@@ -63,17 +63,36 @@ export function AuthModal({
   const [status, setStatus] = useState<AuthStatus | null>(null);
   const [loading, setLoading] = useState(false);
   const [handoffToken, setHandoffToken] = useState<string | null>(null);
+  const [handoffEmail, setHandoffEmail] = useState<string | null>(null);
   const [waitingForHandoff, setWaitingForHandoff] = useState(false);
+  const [sentEmail, setSentEmail] = useState<string | null>(null);
+  const [resendAt, setResendAt] = useState<number | null>(null);
+  const [resendReady, setResendReady] = useState(false);
+  const [remainingSeconds, setRemainingSeconds] = useState(0);
   const router = useRouter();
 
   useEffect(() => {
-    if (!open || !waitingForHandoff || !handoffToken) return;
+    if (!open || resendAt === null) return;
+
+    const updateCountdown = () => {
+      const remaining = Math.max(0, Math.ceil((resendAt - Date.now()) / 1000));
+      setRemainingSeconds(remaining);
+      setResendReady(remaining === 0);
+    };
+    updateCountdown();
+    const interval = window.setInterval(updateCountdown, 1000);
+    return () => window.clearInterval(interval);
+  }, [open, resendAt]);
+
+  useEffect(() => {
+    if (!open || !waitingForHandoff || !handoffToken || !handoffEmail) return;
 
     const token = handoffToken;
+    const expectedEmail = handoffEmail;
     let cancelled = false;
 
     async function pollForHandoff() {
-      const expiresAt = Date.now() + 30 * 60 * 1000;
+      const expiresAt = Date.now() + 8 * 60 * 1000;
       let pollDelay = 2000;
       try {
         while (!cancelled && Date.now() < expiresAt) {
@@ -83,6 +102,7 @@ export function AuthModal({
             body: JSON.stringify({ action: "poll", token }),
           });
 
+          if (cancelled) return;
           if (response.status === 410) {
             setStatus({
               kind: "error",
@@ -93,6 +113,7 @@ export function AuthModal({
             });
             setWaitingForHandoff(false);
             setHandoffToken(null);
+            setHandoffEmail(null);
             await cancelHandoff(token);
             return;
           }
@@ -102,7 +123,7 @@ export function AuthModal({
           if (!isHandoffPollResponse(result)) throw new Error("Invalid auth handoff response");
           if (result.status === "ready") {
             const payload = await decryptAuthHandoff(token, result.encryptedSession);
-            if (payload.email.toLowerCase() !== email.trim().toLowerCase()) {
+            if (payload.email.toLowerCase() !== expectedEmail) {
               throw new Error("The sign-in link belongs to a different email");
             }
 
@@ -112,7 +133,7 @@ export function AuthModal({
             if (userError) throw userError;
             if (
               !userData.user ||
-              userData.user?.email?.toLowerCase() !== email.trim().toLowerCase() ||
+              userData.user.email?.toLowerCase() !== expectedEmail ||
               userData.user.id !== payload.userId
             ) {
               throw new Error("The verified email does not match the sign-in request");
@@ -138,6 +159,10 @@ export function AuthModal({
             if (cancelled) return;
             setWaitingForHandoff(false);
             setHandoffToken(null);
+            setHandoffEmail(null);
+            setSentEmail(null);
+            setResendAt(null);
+            setResendReady(false);
             onClose();
             router.replace(locale === "en" ? "/en/dashboard" : "/dashboard");
             router.refresh();
@@ -153,11 +178,12 @@ export function AuthModal({
             kind: "error",
             message:
               locale === "ar"
-                ? "ما وصلنا تأكيد الدخول خلال 30 دقيقة. افتح الرابط على الجهاز الذي تفضّله؛ ولإكمال الدخول على جهاز آخر، اترك صفحة الدخول عليه مفتوحة."
-                : "We haven't received confirmation within 30 minutes. Open the link on your preferred device; to finish sign-in on another device, keep its sign-in page open.",
+                ? "انتهت صلاحية رابط الدخول. أرسل رابطاً جديداً لمتابعة الدخول. وإذا فتحته على جهاز آخر، اترك هذه الصفحة مفتوحة ليكتمل الدخول هنا."
+                : "The sign-in link expired. Send a new link to continue. If you open it on another device, keep this page open to finish signing in here.",
           });
           setWaitingForHandoff(false);
           setHandoffToken(null);
+          setHandoffEmail(null);
           await cancelHandoff(token);
         }
       } catch (error) {
@@ -172,6 +198,7 @@ export function AuthModal({
         });
         setWaitingForHandoff(false);
         setHandoffToken(null);
+        setHandoffEmail(null);
         await cancelHandoff(token);
       }
     }
@@ -180,34 +207,23 @@ export function AuthModal({
     return () => {
       cancelled = true;
     };
-  }, [email, handoffToken, locale, onClose, open, router, waitingForHandoff]);
+  }, [handoffEmail, handoffToken, locale, onClose, open, router, waitingForHandoff]);
 
   if (!open) return null;
 
-  async function submit(event: FormEvent) {
-    event.preventDefault();
+  async function sendSignInLink() {
     setLoading(true);
     setStatus(null);
-    setWaitingForHandoff(false);
-    if (handoffToken) await cancelHandoff(handoffToken);
-    setHandoffToken(null);
     let pendingToken: string | null = null;
 
     try {
-      const supabase = createEmailLinkClient();
-      if (!supabase) {
-        setStatus({
-          kind: "error",
-          message: locale === "ar" ? "خدمة الدخول غير مُعدة بعد." : "Authentication is not configured.",
-        });
-        return;
-      }
-
       const hostname = window.location.hostname.toLowerCase();
       const isLocalhost = hostname === "localhost" || hostname === "127.0.0.1" || hostname === "::1";
-      const origin = isLocalhost ? "https://qabdh.vercel.app" : window.location.origin;
+      const origin = isLocalhost
+        ? process.env.NEXT_PUBLIC_SITE_URL ?? window.location.origin
+        : window.location.origin;
       const callbackUrl = new URL("/auth/callback", origin);
-      if (locale === "en") callbackUrl.searchParams.set("locale", "en");
+      callbackUrl.searchParams.set("locale", locale);
 
       const normalizedEmail = email.trim().toLowerCase();
       const token = createHandoffToken();
@@ -220,6 +236,7 @@ export function AuthModal({
         body: JSON.stringify({ action: "start", token, email: normalizedEmail }),
       });
       if (!startResponse.ok) {
+        await cancelHandoff(token);
         const message =
           startResponse.status === 429
             ? locale === "ar"
@@ -232,45 +249,52 @@ export function AuthModal({
         return;
       }
 
-      const { error } = await supabase.auth.signInWithOtp({
-        email: normalizedEmail,
-        options: {
-          emailRedirectTo: callbackUrl.toString(),
-          shouldCreateUser: true,
-        },
+      const sendResponse = await fetch("/api/auth/send-magic-link", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          email: normalizedEmail,
+          locale,
+          redirectTo: callbackUrl.toString(),
+        }),
       });
-
-      if (error) {
+      if (!sendResponse.ok) {
         await cancelHandoff(token);
-        const redirectError = /redirect.*(not allowed|allow list)/i.test(error.message);
-        const rateLimitError = /rate.?limit/i.test(error.message);
-        setStatus({
-          kind: "error",
-          message:
-            locale === "ar"
-              ? redirectError
-                ? "رابط العودة غير مسموح في إعدادات تسجيل الدخول. تواصل مع الدعم."
-                : rateLimitError
-                  ? "ما قدرنا نرسل لك رابط الدخول الآن. جرّب مرة ثانية لاحقاً."
-                  : `تعذر إرسال رابط الدخول: ${error.message}`
-              : redirectError
-                ? "The sign-in redirect URL is not allowed. Please contact support."
-                : rateLimitError
-                  ? "We couldn't send your sign-in link just now. Please try again later."
-                  : `Could not send the sign-in link: ${error.message}`,
-        });
+        const result: unknown = await sendResponse.json().catch(() => null);
+        const errorCode =
+          typeof result === "object" && result !== null && "error" in result && typeof result.error === "string"
+            ? result.error
+            : "";
+        const message =
+          sendResponse.status === 429
+            ? locale === "ar"
+              ? "أرسلت رابطاً قبل قليل. تقدر تطلب رابطاً جديداً بعد انتهاء العدّ التنازلي."
+              : "A link was sent recently. You can request another when the countdown ends."
+            : errorCode === "email_delivery_failed"
+              ? locale === "ar"
+                ? "تعذر تسليم الرسالة الآن. تحقق من البريد وحاول مرة أخرى بعد قليل."
+                : "We couldn't deliver the email right now. Check the address and try again shortly."
+              : locale === "ar"
+                ? "خدمة تسجيل الدخول غير متاحة الآن. حاول مرة أخرى بعد قليل."
+                : "Sign-in is temporarily unavailable. Please try again shortly.";
+        setStatus({ kind: "error", message });
         return;
       }
 
-      setEmail(normalizedEmail);
+      setEmail(email.trim());
       setHandoffToken(token);
+      setHandoffEmail(normalizedEmail);
       setWaitingForHandoff(true);
+      setSentEmail(email.trim());
+      setResendReady(false);
+      setResendAt(Date.now() + 60 * 1000);
+      if (handoffToken) await cancelHandoff(handoffToken);
       setStatus({
         kind: "success",
         message:
           locale === "ar"
-            ? "رابط الدخول وصلك على بريدك. افتحه على الجهاز اللي تبي تدخل منه. وإذا فتحته من جهاز ثاني، خلّ صفحة الدخول هنا مفتوحة وبنكمل دخولك تلقائيًا. الرابط صالح 30 دقيقة."
-            : "Your sign-in link is in your inbox. Open it on the device you want to use. If you open it on another device, keep this page open and we'll finish signing you in here. The link is valid for 30 minutes.",
+            ? "أرسلنا رابط الدخول الآمن إلى:"
+            : "Your secure sign-in link was sent to:",
       });
     } catch (error) {
       console.error("Could not send the sign-in link", error);
@@ -287,12 +311,41 @@ export function AuthModal({
     }
   }
 
+  function submit(event: FormEvent) {
+    event.preventDefault();
+    void sendSignInLink();
+  }
+
   function closeModal() {
     if (handoffToken) void cancelHandoff(handoffToken);
     setWaitingForHandoff(false);
     setHandoffToken(null);
+    setHandoffEmail(null);
+    setSentEmail(null);
+    setResendAt(null);
+    setResendReady(false);
+    setRemainingSeconds(0);
+    setStatus(null);
     onClose();
   }
+
+  function changeEmail() {
+    if (handoffToken) void cancelHandoff(handoffToken);
+    setWaitingForHandoff(false);
+    setHandoffToken(null);
+    setHandoffEmail(null);
+    setSentEmail(null);
+    setResendAt(null);
+    setResendReady(false);
+    setRemainingSeconds(0);
+    setStatus(null);
+    setEmail("");
+  }
+
+  const normalizedEmail = email.trim().toLowerCase();
+  const sentEmailNormalized = sentEmail?.trim().toLowerCase();
+  const canSendNewEmail = !sentEmail || normalizedEmail !== sentEmailNormalized;
+  const canResend = sentEmailNormalized === normalizedEmail && resendReady;
 
   return (
     <div className="fixed inset-0 z-50 grid place-items-center bg-slate-950/60 p-4" role="dialog" aria-modal="true">
@@ -320,11 +373,20 @@ export function AuthModal({
               value={email}
               onChange={(event) => setEmail(event.target.value)}
               className="field-input ps-10"
+              disabled={loading}
             />
           </div>
-          <button type="submit" disabled={loading} className="primary-button mt-4 w-full justify-center">
-            {loading ? (locale === "ar" ? "جارٍ الإرسال..." : "Sending...") : locale === "ar" ? "إرسال رابط الدخول" : "Send sign-in link"}
-          </button>
+          {canSendNewEmail && (
+            <button type="submit" disabled={loading} className="primary-button mt-4 w-full justify-center">
+              {loading && <LoaderCircle size={16} className="animate-spin" aria-hidden="true" />}
+              {loading
+                ? locale === "ar" ? "جاري إرسال الرابط الآمن..." : "Sending your secure link..."
+                : locale === "ar" ? "إرسال رابط الدخول" : "Send sign-in link"}
+            </button>
+          )}
+          <p className="mt-3 text-center text-xs text-slate-500">
+            {locale === "ar" ? "بدون كلمة مرور — سنرسل لك رابط دخول فوري وآمن" : "No password — we’ll email you a secure sign-in link"}
+          </p>
         </form>
         {status && (
           <p
@@ -337,6 +399,47 @@ export function AuthModal({
           >
             {status.message}
           </p>
+        )}
+        {sentEmail && sentEmailNormalized === normalizedEmail && (
+          <div className="mt-3 rounded-xl border border-emerald-200 bg-emerald-50 p-4 text-center text-sm text-emerald-900 dark:border-emerald-900 dark:bg-emerald-950 dark:text-emerald-100">
+            <p className="font-bold" dir="ltr">{sentEmail}</p>
+            <p className="mt-1 text-xs">
+              {locale === "ar" ? "افتح بريدك واضغط رابط الدخول. يمكنك فتح:" : "Open your inbox and use the sign-in link. Open:"}
+            </p>
+            <div className="mt-2 flex justify-center gap-3 text-xs font-semibold">
+              <a href="https://mail.google.com" target="_blank" rel="noreferrer" className="underline">Gmail</a>
+              <a href="https://outlook.live.com/mail" target="_blank" rel="noreferrer" className="underline">Outlook</a>
+              <a href={`mailto:${encodeURIComponent(sentEmail)}`} className="underline">{locale === "ar" ? "تطبيق البريد" : "Mail app"}</a>
+            </div>
+          </div>
+        )}
+        {sentEmail && sentEmailNormalized === normalizedEmail && !resendReady && (
+          <p className="mt-3 text-center text-xs text-slate-500" role="status">
+            {locale === "ar"
+              ? `يمكنك إعادة إرسال الرابط بعد ${remainingSeconds} ثانية`
+              : `You can resend the link in ${remainingSeconds}s`}
+          </p>
+        )}
+        {canResend && (
+          <button
+            type="button"
+            onClick={() => void sendSignInLink()}
+            disabled={loading}
+            className="secondary-button mt-3 w-full justify-center"
+          >
+            {loading
+              ? locale === "ar"
+                ? "جارٍ الإرسال..."
+                : "Sending..."
+              : locale === "ar"
+                ? "إعادة إرسال الرابط"
+                : "Resend link"}
+          </button>
+        )}
+        {sentEmail && sentEmailNormalized === normalizedEmail && (
+          <button type="button" onClick={changeEmail} className="mt-3 w-full text-center text-sm font-semibold text-slate-600 underline dark:text-slate-300">
+            {locale === "ar" ? "تعديل البريد الإلكتروني" : "Change email"}
+          </button>
         )}
       </div>
     </div>

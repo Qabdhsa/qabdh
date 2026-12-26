@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createClient } from "@supabase/supabase-js";
 import { createServerSupabase } from "@/lib/supabase/server";
+import { sendProUpgradeEmail } from "@/lib/emails/send";
 
 type AdminRole = "owner" | "support" | "marketer" | "developer";
 type EffectiveRole = AdminRole | "user";
@@ -65,6 +66,7 @@ export async function POST(request: NextRequest) {
   const admin = createClient(url, serviceKey, { auth: { persistSession: false } });
 
   let targetInfo: Record<string, unknown> = {};
+  let emailWarning: string | undefined;
   if (body.action === "update_template") {
     if (actorRole !== "owner" && actorRole !== "marketer") {
       return NextResponse.json({ error: "Forbidden" }, { status: 403 });
@@ -170,7 +172,7 @@ export async function POST(request: NextRequest) {
     if (!body.targetEmail) return NextResponse.json({ error: "Target email is required" }, { status: 400 });
     const { data: target, error: targetError } = await admin
       .from("profiles")
-      .select("id,email,role,plan_tier,subscription_end_date")
+      .select("id,email,role,plan_tier,subscription_end_date,preferred_locale")
       .eq("email", body.targetEmail)
       .maybeSingle();
     if (targetError || !target) return NextResponse.json({ error: "Target user not found" }, { status: 404 });
@@ -192,15 +194,35 @@ export async function POST(request: NextRequest) {
       const existingExpiry = target.plan_tier === "pro" && target.subscription_end_date
         ? new Date(target.subscription_end_date).getTime()
         : 0;
+      const hadActivePro = target.plan_tier === "pro" &&
+        (!target.subscription_end_date || existingExpiry > Date.now());
       const startsAt = Math.max(Date.now(), Number.isFinite(existingExpiry) ? existingExpiry : 0);
+      const subscriptionEndDate = days ? new Date(startsAt + days * 24 * 60 * 60 * 1000).toISOString() : null;
       const { error } = await admin
         .from("profiles")
         .update({
           plan_tier: body.duration === "free" ? "free" : "pro",
-          subscription_end_date: days ? new Date(startsAt + days * 24 * 60 * 60 * 1000).toISOString() : null,
+          subscription_end_date: subscriptionEndDate,
         })
         .eq("id", target.id);
       if (error) return NextResponse.json({ error: error.message }, { status: 500 });
+      if (body.duration !== "free" && !hadActivePro) {
+        try {
+          const emailResult = await sendProUpgradeEmail(
+            target.id,
+            target.email,
+            subscriptionEndDate,
+            target.preferred_locale === "en" ? "en" : "ar",
+          );
+          if (!emailResult.sent && emailResult.error !== "Email event is already sent or being delivered") {
+            console.error("Could not send admin-triggered Pro upgrade email", emailResult.error);
+            emailWarning = "pro_email_delivery_failed";
+          }
+        } catch (emailError) {
+          console.error("Admin-triggered Pro upgrade email request failed", emailError);
+          emailWarning = "pro_email_delivery_failed";
+        }
+      }
       targetInfo = { email: target.email, duration: body.duration };
     } else if (body.action === "reset_usage") {
       if (actorRole !== "owner") return NextResponse.json({ error: "Forbidden" }, { status: 403 });
@@ -249,6 +271,6 @@ export async function POST(request: NextRequest) {
     console.error("Admin audit log failed", auditError);
     return NextResponse.json({ error: "Action completed but audit logging failed" }, { status: 500 });
   }
-  return NextResponse.json({ success: true });
+  return NextResponse.json({ success: true, ...(emailWarning ? { emailWarning } : {}) });
 }
 

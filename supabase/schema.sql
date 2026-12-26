@@ -3,6 +3,7 @@ create extension if not exists "pgcrypto";
 create table if not exists public.profiles (
   id uuid primary key references auth.users(id) on delete cascade,
   email text not null unique,
+  preferred_locale text not null default 'ar' check (preferred_locale in ('ar', 'en')),
   business_name text not null default '',
   logo_url text,
   iban text,
@@ -16,6 +17,12 @@ create table if not exists public.profiles (
 
 alter table public.profiles
   add column if not exists role text not null default 'user';
+alter table public.profiles
+  add column if not exists preferred_locale text not null default 'ar';
+alter table public.profiles drop constraint if exists profiles_preferred_locale_check;
+alter table public.profiles
+  add constraint profiles_preferred_locale_check
+  check (preferred_locale in ('ar', 'en'));
 alter table public.profiles
   add column if not exists usage_month text not null default to_char(now(), 'YYYY-MM');
 alter table public.profiles drop constraint if exists profiles_role_check;
@@ -85,6 +92,46 @@ create table if not exists public.auth_handoffs (
   created_at timestamptz not null default now()
 );
 
+create table if not exists public.auth_email_rate_limits (
+  scope text not null check (scope in ('email', 'ip')),
+  key_hash text not null check (key_hash ~ '^[0-9a-f]{64}$'),
+  window_started_at timestamptz not null default now(),
+  request_count integer not null default 0 check (request_count >= 0),
+  last_sent_at timestamptz,
+  primary key (scope, key_hash)
+);
+
+create table if not exists public.auth_link_generations (
+  id uuid primary key,
+  email_hash text not null check (email_hash ~ '^[0-9a-f]{64}$'),
+  active boolean not null default true,
+  expires_at timestamptz not null,
+  created_at timestamptz not null default now()
+);
+
+create index if not exists auth_link_generations_email_idx
+  on public.auth_link_generations(email_hash, created_at desc);
+
+create table if not exists public.transactional_email_events (
+  event_key text primary key,
+  event_type text not null check (event_type in ('welcome', 'pro_upgrade')),
+  user_id uuid not null references auth.users(id) on delete cascade,
+  recipient text not null,
+  payload jsonb not null default '{}'::jsonb,
+  status text not null default 'pending' check (status in ('pending', 'sending', 'sent', 'failed')),
+  locked_until timestamptz,
+  sent_at timestamptz,
+  last_error text,
+  created_at timestamptz not null default now()
+);
+
+alter table public.documents
+  add column if not exists document_data jsonb;
+alter table public.documents
+  add column if not exists guest_draft_key text;
+create unique index if not exists documents_user_guest_draft_idx
+  on public.documents(user_id, guest_draft_key);
+
 create table if not exists public.admin_audit_logs (
   id uuid primary key default gen_random_uuid(),
   actor_id uuid not null references auth.users(id) on delete cascade,
@@ -146,6 +193,9 @@ alter table public.site_settings enable row level security;
 alter table public.promo_codes enable row level security;
 alter table public.expenses enable row level security;
 alter table public.auth_handoffs enable row level security;
+alter table public.auth_email_rate_limits enable row level security;
+alter table public.auth_link_generations enable row level security;
+alter table public.transactional_email_events enable row level security;
 
 grant usage on schema public to anon, authenticated, service_role;
 grant select, insert, update, delete on public.profiles to authenticated;
@@ -163,6 +213,12 @@ grant select, insert, update, delete on public.promo_codes to service_role;
 grant select, insert, update, delete on public.expenses to authenticated, service_role;
 revoke all on table public.auth_handoffs from anon, authenticated;
 grant select, insert, update, delete on public.auth_handoffs to service_role;
+revoke all on table public.auth_email_rate_limits from anon, authenticated;
+grant select, insert, update, delete on public.auth_email_rate_limits to service_role;
+revoke all on table public.auth_link_generations from anon, authenticated;
+grant select, insert, update, delete on public.auth_link_generations to service_role;
+revoke all on table public.transactional_email_events from anon, authenticated;
+grant select, insert, update, delete on public.transactional_email_events to service_role;
 
 drop policy if exists "Users can read own profile" on public.profiles;
 create policy "Users can read own profile"
@@ -412,12 +468,161 @@ begin
 end;
 $$;
 
+create or replace function public.reserve_auth_email_send(
+  p_email_hash text,
+  p_ip_hash text,
+  p_generation_id uuid
+)
+returns boolean
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+declare
+  current_email_sent_at timestamptz;
+  current_ip_window timestamptz;
+  current_ip_count integer;
+begin
+  if p_email_hash is null or p_email_hash !~ '^[0-9a-f]{64}$'
+    or p_ip_hash is null or p_ip_hash !~ '^[0-9a-f]{64}$'
+    or p_generation_id is null then
+    raise exception 'Invalid rate-limit key';
+  end if;
+
+  perform pg_advisory_xact_lock(hashtext(p_email_hash), 1);
+  perform pg_advisory_xact_lock(hashtext(p_ip_hash), 2);
+
+  select last_sent_at
+    into current_email_sent_at
+    from public.auth_email_rate_limits
+    where scope = 'email' and key_hash = p_email_hash
+    for update;
+
+  if current_email_sent_at is not null and current_email_sent_at > now() - interval '60 seconds' then
+    return false;
+  end if;
+
+  select window_started_at, request_count
+    into current_ip_window, current_ip_count
+    from public.auth_email_rate_limits
+    where scope = 'ip' and key_hash = p_ip_hash
+    for update;
+
+  if current_ip_window > now() - interval '1 hour' and current_ip_count >= 30 then
+    return false;
+  end if;
+
+  insert into public.auth_email_rate_limits as existing_limit (scope, key_hash, window_started_at, request_count, last_sent_at)
+  values ('email', p_email_hash, now(), 1, now())
+  on conflict (scope, key_hash) do update
+    set window_started_at = case
+          when existing_limit.window_started_at <= now() - interval '1 hour' then now()
+          else existing_limit.window_started_at
+        end,
+        request_count = case
+          when existing_limit.window_started_at <= now() - interval '1 hour' then 1
+          else existing_limit.request_count + 1
+        end,
+        last_sent_at = now();
+
+  insert into public.auth_email_rate_limits as existing_limit (scope, key_hash, window_started_at, request_count, last_sent_at)
+  values ('ip', p_ip_hash, now(), 1, now())
+  on conflict (scope, key_hash) do update
+    set window_started_at = case
+          when existing_limit.window_started_at <= now() - interval '1 hour' then now()
+          else existing_limit.window_started_at
+        end,
+        request_count = case
+          when existing_limit.window_started_at <= now() - interval '1 hour' then 1
+          else existing_limit.request_count + 1
+        end,
+        last_sent_at = now();
+
+  update public.auth_link_generations
+    set active = false
+    where email_hash = p_email_hash and active;
+  insert into public.auth_link_generations (id, email_hash, active, expires_at)
+    values (p_generation_id, p_email_hash, true, now() + interval '5 minutes');
+
+  delete from public.auth_link_generations where expires_at < now() - interval '1 day';
+  delete from public.auth_email_rate_limits where last_sent_at < now() - interval '1 day';
+  return true;
+end;
+$$;
+
+create or replace function public.is_auth_link_current(p_generation_id uuid)
+returns boolean
+language sql
+security definer
+set search_path = public, pg_temp
+as $$
+  select exists (
+    select 1
+    from public.auth_link_generations
+    where id = p_generation_id and active and expires_at > now()
+  );
+$$;
+
+create or replace function public.claim_transactional_email_event(
+  p_event_key text,
+  p_event_type text,
+  p_user_id uuid,
+  p_recipient text,
+  p_payload jsonb default '{}'::jsonb
+)
+returns boolean
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+declare
+  existing_status text;
+  existing_lock timestamptz;
+begin
+  if p_event_key is null or p_event_key = '' or length(p_event_key) > 250
+    or p_event_type is null or p_event_type not in ('welcome', 'pro_upgrade')
+    or p_user_id is null
+    or p_recipient is null or p_recipient = '' then
+    raise exception 'Invalid transactional email event';
+  end if;
+
+  insert into public.transactional_email_events (
+    event_key, event_type, user_id, recipient, payload, status, locked_until
+  )
+  values (p_event_key, p_event_type, p_user_id, p_recipient, coalesce(p_payload, '{}'::jsonb), 'sending', now() + interval '2 minutes')
+  on conflict (event_key) do nothing;
+  if found then return true; end if;
+
+  select status, locked_until
+    into existing_status, existing_lock
+    from public.transactional_email_events
+    where event_key = p_event_key
+    for update;
+  if existing_status = 'sent' or (existing_status = 'sending' and existing_lock > now()) then
+    return false;
+  end if;
+
+  update public.transactional_email_events
+    set status = 'sending',
+        locked_until = now() + interval '2 minutes',
+        last_error = null
+    where event_key = p_event_key;
+  return true;
+end;
+$$;
+
 revoke all on function public.increment_template_usage(uuid) from public, anon, authenticated;
 grant execute on function public.increment_template_usage(uuid) to service_role;
 revoke all on function public.reserve_device_export_limit(text, text, text, uuid) from public, anon, authenticated;
 grant execute on function public.reserve_device_export_limit(text, text, text, uuid) to service_role;
 revoke all on function public.reserve_profile_export_slot(uuid, text, integer) from public, anon, authenticated;
 grant execute on function public.reserve_profile_export_slot(uuid, text, integer) to service_role;
+revoke all on function public.reserve_auth_email_send(text, text, uuid) from public, anon, authenticated;
+grant execute on function public.reserve_auth_email_send(text, text, uuid) to service_role;
+revoke all on function public.is_auth_link_current(uuid) from public, anon, authenticated;
+grant execute on function public.is_auth_link_current(uuid) to service_role;
+revoke all on function public.claim_transactional_email_event(text, text, uuid, text, jsonb) from public, anon, authenticated;
+grant execute on function public.claim_transactional_email_event(text, text, uuid, text, jsonb) to service_role;
 
 drop trigger if exists on_auth_user_created on auth.users;
 create trigger on_auth_user_created

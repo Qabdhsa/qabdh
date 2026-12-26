@@ -23,12 +23,14 @@ export function Navbar({ locale }: { locale: Locale }) {
   const [authOpen, setAuthOpen] = useState(false);
   const [dark, setDark] = useState(false);
   const [authUserId, setAuthUserId] = useState<string | null>(null);
+  const [authUserEmail, setAuthUserEmail] = useState("");
   const [authReady, setAuthReady] = useState(false);
   const [signingOut, setSigningOut] = useState(false);
   const [signOutError, setSignOutError] = useState("");
   const [subscription, setSubscription] = useState<{
     role: "user" | AdminAccessRole;
     plan_tier: "free" | "pro";
+    business_name: string;
     monthly_docs_count: number;
     usage_month: string;
     subscription_end_date: string | null;
@@ -60,22 +62,39 @@ export function Navbar({ locale }: { locale: Locale }) {
     let active = true;
     let authEventReceived = false;
 
-    const updateAuthUser = (userId: string | null) => {
+    const updateAuthUser = (userId: string | null, email: string | null) => {
       authEventReceived = true;
       if (!active) return;
       setAuthUserId(userId);
+      setAuthUserEmail(email ?? "");
       setAuthReady(true);
       if (!userId) setSubscription(null);
     };
 
     const { data: listener } = supabase.auth.onAuthStateChange((_event, session) => {
-      updateAuthUser(session?.user.id ?? null);
+      updateAuthUser(session?.user.id ?? null, session?.user.email ?? null);
     });
+
+    const refreshAuthState = () => {
+      if (document.visibilityState === "hidden") return;
+      void supabase.auth.getSession().then(({ data, error }) => {
+        if (error) {
+          console.error("Could not refresh navbar session", error);
+          return;
+        }
+        if (active) updateAuthUser(data.session?.user.id ?? null, data.session?.user.email ?? null);
+      }).catch((error: unknown) => {
+        console.error("Could not refresh navbar auth state", error);
+      });
+    };
+    window.addEventListener("focus", refreshAuthState);
+    document.addEventListener("visibilitychange", refreshAuthState);
 
     void supabase.auth.getSession().then(({ data, error }) => {
       if (error) console.error("Could not load navbar session", error);
       if (active && !authEventReceived) {
         setAuthUserId(data.session?.user.id ?? null);
+        setAuthUserEmail(data.session?.user.email ?? "");
         setAuthReady(true);
       }
     }).catch((error: unknown) => {
@@ -86,6 +105,8 @@ export function Navbar({ locale }: { locale: Locale }) {
     return () => {
       active = false;
       listener.subscription.unsubscribe();
+      window.removeEventListener("focus", refreshAuthState);
+      document.removeEventListener("visibilitychange", refreshAuthState);
     };
   }, []);
 
@@ -105,7 +126,7 @@ export function Navbar({ locale }: { locale: Locale }) {
     async function loadProfile() {
       const [profileResult, pricingResult] = await Promise.all([
         supabase.from("profiles")
-          .select("role, plan_tier, monthly_docs_count, usage_month, subscription_end_date")
+          .select("role, plan_tier, business_name, monthly_docs_count, usage_month, subscription_end_date")
           .eq("id", authUserId)
           .maybeSingle(),
         supabase.from("site_settings").select("value").eq("key", "pricing").maybeSingle(),
@@ -219,21 +240,38 @@ export function Navbar({ locale }: { locale: Locale }) {
                 </span>
               </Link>
             )}
-            {authReady && (
-              authUserId ? (
-                <button
-                  onClick={handleSignOut}
-                  disabled={signingOut}
-                  className="secondary-button hidden sm:inline-flex"
-                >
-                  {signingOut ? (locale === "ar" ? "جارٍ الخروج..." : "Signing out...") : locale === "ar" ? "تسجيل الخروج" : "Sign out"}
-                </button>
-              ) : (
-                <button onClick={() => setAuthOpen(true)} className="primary-button hidden sm:inline-flex">
-                  {t.login}
-                </button>
-              )
-            )}
+            {authReady && authUserId ? (
+              <details className="relative hidden sm:block">
+                <summary className="flex max-w-56 cursor-pointer list-none items-center gap-2 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-bold text-slate-700 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100">
+                  <span className="max-w-32 truncate">{subscription?.business_name || authUserEmail}</span>
+                  <span className="rounded-md bg-emerald-50 px-1.5 py-0.5 text-[9px] font-black text-emerald-800 dark:bg-emerald-950 dark:text-emerald-200">
+                    {isPro ? "PRO" : "FREE"}
+                  </span>
+                </summary>
+                <div className="absolute end-0 top-full z-50 mt-2 w-64 rounded-2xl border border-slate-200 bg-white p-2 shadow-xl dark:border-slate-700 dark:bg-slate-900">
+                  <p className="truncate px-3 py-2 text-xs text-slate-500" dir="ltr">{authUserEmail}</p>
+                  <Link href={`${prefix}/dashboard`} className="block rounded-xl px-3 py-2 text-sm hover:bg-slate-50 dark:hover:bg-slate-800">
+                    {locale === "ar" ? "لوحة التحكم" : "Dashboard"}
+                  </Link>
+                  {canAccessAdmin && (
+                    <Link href="/admin" className="block rounded-xl px-3 py-2 text-sm hover:bg-slate-50 dark:hover:bg-slate-800">
+                      {locale === "ar" ? "لوحة الإدارة" : "Admin"}
+                    </Link>
+                  )}
+                  <button
+                    onClick={() => void handleSignOut()}
+                    disabled={signingOut}
+                    className="block w-full rounded-xl px-3 py-2 text-start text-sm text-red-700 hover:bg-red-50 disabled:opacity-60 dark:text-red-300 dark:hover:bg-red-950"
+                  >
+                    {signingOut ? (locale === "ar" ? "جارٍ الخروج..." : "Signing out...") : locale === "ar" ? "تسجيل الخروج" : "Sign out"}
+                  </button>
+                </div>
+              </details>
+            ) : authReady ? (
+              <button onClick={() => setAuthOpen(true)} className="primary-button hidden sm:inline-flex">
+                {t.login}
+              </button>
+            ) : null}
             <button onClick={() => setOpen(!open)} className="icon-button md:hidden" aria-label="Menu">
               {open ? <X size={20} /> : <Menu size={20} />}
             </button>
@@ -269,6 +307,7 @@ export function Navbar({ locale }: { locale: Locale }) {
                       {new Date(subscription.subscription_end_date).toLocaleDateString(locale === "ar" ? "ar-SA" : "en-US")}
                     </span>
                   )}
+                  {authUserEmail && <p className="px-2 text-xs text-slate-500" dir="ltr">{authUserEmail}</p>}
                 </Link>
               )}
               {authReady && (

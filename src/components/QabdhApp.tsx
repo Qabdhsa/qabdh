@@ -1,6 +1,8 @@
 "use client";
 
-import { useEffect } from "react";
+/* eslint-disable react-hooks/set-state-in-effect */
+
+import { useEffect, useState } from "react";
 import Script from "next/script";
 import { Navbar } from "@/components/Navbar";
 import { Footer } from "@/components/Footer";
@@ -12,6 +14,7 @@ import type { PublicSiteSettings } from "@/lib/siteSettings";
 import type { Locale } from "@/types/document";
 
 export function QabdhApp({ locale, settings }: { locale: Locale; settings: PublicSiteSettings }) {
+  const [authError, setAuthError] = useState<"expired" | "service" | null>(null);
   const t = getDictionary(locale);
   const content = settings.content[locale];
   const analyticsId = settings.integrations.googleAnalyticsId;
@@ -21,6 +24,15 @@ export function QabdhApp({ locale, settings }: { locale: Locale; settings: Publi
     document.documentElement.lang = locale;
     document.documentElement.dir = locale === "ar" ? "rtl" : "ltr";
   }, [locale]);
+
+  useEffect(() => {
+    const url = new URL(window.location.href);
+    const error = url.searchParams.get("auth_error");
+    if (error !== "expired" && error !== "service") return;
+    setAuthError(error);
+    url.searchParams.delete("auth_error");
+    window.history.replaceState(null, "", `${url.pathname}${url.search}${url.hash}`);
+  }, []);
 
   return (
     <div className="min-h-screen">
@@ -32,6 +44,26 @@ export function QabdhApp({ locale, settings }: { locale: Locale; settings: Publi
       {tiktokId && <Script src={`https://analytics.tiktok.com/i18n/pixel/events.js?sdkid=${tiktokId}&lib=ttq`} strategy="afterInteractive" />}
       {adsenseId && <Script async src={`https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js?client=${adsenseId}`} crossOrigin="anonymous" strategy="afterInteractive" />}
       <Navbar locale={locale} />
+      {authError && (
+        <div role="alert" className="flex flex-wrap items-center justify-center gap-3 border-b border-amber-200 bg-amber-50 px-4 py-3 text-center text-sm text-amber-950 dark:border-amber-900 dark:bg-amber-950 dark:text-amber-100">
+          <span>
+            {authError === "expired"
+              ? locale === "ar"
+                ? "انتهت صلاحية الرابط أو سبق استخدامه. أرسل رابط دخول جديداً للمتابعة."
+                : "That link expired or was already used. Request a new sign-in link to continue."
+              : locale === "ar"
+                ? "تعذر إكمال تسجيل الدخول الآن. حاول مجدداً بعد قليل."
+                : "We couldn't complete sign-in right now. Please try again shortly."}
+          </span>
+          <button
+            type="button"
+            className="font-bold underline"
+            onClick={() => window.dispatchEvent(new Event("qabdh-open-auth"))}
+          >
+            {locale === "ar" ? "إرسال رابط جديد" : "Request new link"}
+          </button>
+        </div>
+      )}
       {settings.featureFlags.maintenanceMode ? <main className="grid min-h-[70vh] place-items-center px-4 py-16 text-center">
         <section className="max-w-xl rounded-3xl border border-amber-300 bg-amber-50 p-8 dark:border-amber-800 dark:bg-slate-900">
           <h1 className="text-3xl font-black">{locale === "ar" ? "قَـبْـض في صيانة قصيرة" : "Qabdh is taking a short break"}</h1>

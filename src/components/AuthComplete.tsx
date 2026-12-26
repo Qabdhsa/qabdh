@@ -123,12 +123,6 @@ export function AuthComplete() {
           throw new Error("email_mismatch");
         }
 
-        const consumeResponse = await fetch("/api/auth/handoff", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ action: "consume", token: handoffToken }),
-        });
-        if (!consumeResponse.ok) console.error("Could not clear completed auth handoff");
         return {
           locale: currentLocale,
           destination: currentLocale === "en" ? "/en/dashboard" : "/dashboard",

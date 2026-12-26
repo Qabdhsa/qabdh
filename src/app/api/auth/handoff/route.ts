@@ -150,50 +150,48 @@ export async function POST(request: NextRequest) {
       return json({ error: "email_mismatch" }, 403);
     }
 
-    if (request.cookies.get(cookieName)?.value === token) {
-      return json({ status: "same_device", email });
-    }
+    const sameDevice = request.cookies.get(cookieName)?.value === token;
 
-    if (handoff.encrypted_session) return json({ status: "handoff_sent" });
-
-    const encryptedSession = await encryptAuthHandoff(token, {
-      accessToken: body.accessToken,
-      refreshToken: body.refreshToken,
-      email,
-      userId: data.user.id,
-    });
-    const { data: updated, error: updateError } = await admin
-      .from("auth_handoffs")
-      .update({ encrypted_session: JSON.stringify(encryptedSession) })
-      .eq("request_hash", requestHash)
-      .gt("expires_at", new Date().toISOString())
-      .is("encrypted_session", null)
-      .select("request_hash")
-      .maybeSingle();
-
-    if (updateError) {
-      console.error("Could not complete auth handoff", updateError);
-      return json({ error: "handoff_unavailable" }, 503);
-    }
-    if (!updated) {
-      const { data: latestHandoff, error: latestLookupError } = await admin
+    if (!handoff.encrypted_session) {
+      const encryptedSession = await encryptAuthHandoff(token, {
+        accessToken: body.accessToken,
+        refreshToken: body.refreshToken,
+        email,
+        userId: data.user.id,
+      });
+      const { data: updated, error: updateError } = await admin
         .from("auth_handoffs")
-        .select("encrypted_session, expires_at")
+        .update({ encrypted_session: JSON.stringify(encryptedSession) })
         .eq("request_hash", requestHash)
+        .gt("expires_at", new Date().toISOString())
+        .is("encrypted_session", null)
+        .select("request_hash")
         .maybeSingle();
-      if (latestLookupError) {
-        console.error("Could not verify auth handoff completion", latestLookupError);
+
+      if (updateError) {
+        console.error("Could not complete auth handoff", updateError);
         return json({ error: "handoff_unavailable" }, 503);
       }
-      if (
-        latestHandoff?.encrypted_session &&
-        Date.parse(latestHandoff.expires_at) > Date.now()
-      ) {
-        return json({ status: "handoff_sent" });
+      if (!updated) {
+        const { data: latestHandoff, error: latestLookupError } = await admin
+          .from("auth_handoffs")
+          .select("encrypted_session, expires_at")
+          .eq("request_hash", requestHash)
+          .maybeSingle();
+        if (latestLookupError) {
+          console.error("Could not verify auth handoff completion", latestLookupError);
+          return json({ error: "handoff_unavailable" }, 503);
+        }
+        if (
+          !latestHandoff?.encrypted_session ||
+          Date.parse(latestHandoff.expires_at) <= Date.now()
+        ) {
+          return json({ error: "handoff_expired" }, 410);
+        }
       }
-      return json({ error: "handoff_expired" }, 410);
     }
-    return json({ status: "handoff_sent" });
+
+    return sameDevice ? json({ status: "same_device", email }) : json({ status: "handoff_sent" });
   }
 
   if (action === "poll") {

@@ -73,7 +73,8 @@ export function AuthModal({
     let cancelled = false;
 
     async function pollForHandoff() {
-      const expiresAt = Date.now() + 10 * 60 * 1000;
+      const expiresAt = Date.now() + 30 * 60 * 1000;
+      let pollDelay = 2000;
       try {
         while (!cancelled && Date.now() < expiresAt) {
           const response = await fetch("/api/auth/handoff", {
@@ -87,8 +88,8 @@ export function AuthModal({
               kind: "error",
               message:
                 locale === "ar"
-                  ? "انتهت مهلة الدخول. أرسل رابطاً جديداً وحاول مرة أخرى."
-                  : "The sign-in request expired. Send a new link and try again.",
+                  ? "انتهت صلاحية طلب الدخول. ارجع إلى الجهاز الذي طلبت منه الرابط وأرسل رابطاً جديداً. يفتح الرابط الحساب على الجهاز الذي تستخدمه، أو يكمل الدخول على الجهاز الآخر إذا أبقيت صفحة الدخول مفتوحة."
+                  : "This sign-in request expired. Return to the device where you requested the link and send a new one. The link signs in the device where you open it, or completes sign-in on the other device if its sign-in page is still open.",
             });
             setWaitingForHandoff(false);
             setHandoffToken(null);
@@ -143,7 +144,8 @@ export function AuthModal({
             return;
           }
 
-          await new Promise((resolve) => setTimeout(resolve, 1500));
+          await new Promise((resolve) => setTimeout(resolve, pollDelay));
+          pollDelay = Math.min(Math.round(pollDelay * 1.5), 10000);
         }
 
         if (!cancelled) {
@@ -151,8 +153,8 @@ export function AuthModal({
             kind: "error",
             message:
               locale === "ar"
-                ? "ما وصلنا تأكيد الدخول. تأكد من فتح رابط البريد، أو أرسل رابطاً جديداً."
-                : "We haven't received sign-in confirmation. Open the email link or request a new one.",
+                ? "ما وصلنا تأكيد الدخول خلال 30 دقيقة. افتح الرابط على الجهاز الذي تفضّله؛ ولإكمال الدخول على جهاز آخر، اترك صفحة الدخول عليه مفتوحة."
+                : "We haven't received confirmation within 30 minutes. Open the link on your preferred device; to finish sign-in on another device, keep its sign-in page open.",
           });
           setWaitingForHandoff(false);
           setHandoffToken(null);
@@ -267,8 +269,8 @@ export function AuthModal({
         kind: "success",
         message:
           locale === "ar"
-            ? "أرسلنا رابط الدخول إلى بريدك. افتحه من الجوال أو الكمبيوتر، واترك هذه الصفحة مفتوحة؛ سنكمل دخولك هنا تلقائياً."
-            : "We sent a sign-in link to your email. Open it on your phone or computer and keep this page open; we'll finish signing you in here.",
+            ? "أرسلنا رابط الدخول إلى بريدك. افتحه على نفس الجهاز لتسجيل الدخول عليه مباشرة. أو افتحه على جهاز آخر، واترك صفحة الدخول هذه مفتوحة ليكتمل الدخول هنا تلقائياً. صلاحية الطلب 30 دقيقة."
+            : "We sent a sign-in link to your email. Open it on this device to sign in here, or open it on another device and keep this page open to finish signing in here automatically. This request is valid for 30 minutes.",
       });
     } catch (error) {
       console.error("Could not send the sign-in link", error);

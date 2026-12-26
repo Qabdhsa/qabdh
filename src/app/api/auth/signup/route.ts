@@ -21,16 +21,24 @@ export async function POST(request: NextRequest) {
     !isRecord(body) ||
     typeof body.email !== "string" ||
     typeof body.password !== "string" ||
-    typeof body.fullName !== "string" ||
+    (body.fullName !== undefined && typeof body.fullName !== "string") ||
+    (body.resend !== undefined && typeof body.resend !== "boolean") ||
     (body.locale !== undefined && !isLocale(body.locale))
   ) {
     return jsonResponse({ error: "invalid_request" }, 400);
   }
 
   const email = normalizeEmail(body.email);
-  const fullName = body.fullName.trim();
+  const password = body.password;
+  const fullName = typeof body.fullName === "string" ? body.fullName.trim() : "";
+  const isResend = body.resend === true;
   const locale = isLocale(body.locale) ? body.locale : "ar";
-  if (!isValidEmail(email) || fullName.length < 2 || fullName.length > 120 || !isValidPassword(body.password)) {
+  if (
+    !isValidEmail(email) ||
+    fullName.length > 120 ||
+    (!isResend && fullName.length < 2) ||
+    !isValidPassword(password)
+  ) {
     return jsonResponse({ error: "invalid_credentials" }, 400);
   }
 
@@ -47,13 +55,54 @@ export async function POST(request: NextRequest) {
     );
   }
 
-  const { data, error } = await admin.auth.admin.generateLink({
-    type: "signup",
-    email,
-    password: body.password,
-    options: { data: { full_name: fullName, business_name: fullName } },
-  });
-  if (error || !data.properties.email_otp) {
+  const generateSignupLink = () =>
+    admin.auth.admin.generateLink({
+      type: "signup",
+      email,
+      password,
+      ...(fullName
+        ? { options: { data: { full_name: fullName, business_name: fullName } } }
+        : {}),
+    });
+
+  let { data, error } = await generateSignupLink();
+  let verificationType: "signup" | "magiclink" = "signup";
+  if (error?.code === "email_exists") {
+    const { data: signupState, error: stateError } = await admin.rpc("get_auth_email_status", {
+      p_email: email,
+    });
+    if (stateError) {
+      console.error("Could not resolve an existing signup", stateError.message);
+      return jsonResponse({ error: "auth_unavailable" }, 503);
+    }
+
+    if (signupState === "confirmed") {
+      return jsonResponse({ error: "account_exists" }, 409);
+    }
+    if (signupState === "unconfirmed") {
+      if (!isResend) {
+        return jsonResponse({ error: "account_pending", cooldownRemaining: 60 }, 409);
+      }
+
+      const { data: magicLinkData, error: magicLinkError } = await admin.auth.admin.generateLink({
+        type: "magiclink",
+        email,
+      });
+      if (magicLinkError || !magicLinkData.properties?.email_otp) {
+        console.error("Could not generate an OTP for a pending signup", magicLinkError?.message ?? "Missing email OTP");
+        return jsonResponse({ error: "auth_unavailable" }, 503);
+      }
+      data = magicLinkData;
+      error = null;
+      verificationType = "magiclink";
+    }
+    if (signupState === null) {
+      ({ data, error } = await generateSignupLink());
+    }
+  }
+
+  const emailOtp = data.properties?.email_otp;
+  if (error || !emailOtp) {
     console.error("Could not generate signup OTP", error?.message ?? "Missing email OTP");
     const alreadyRegistered = error?.code === "email_exists";
     return jsonResponse(
@@ -62,11 +111,14 @@ export async function POST(request: NextRequest) {
     );
   }
 
-  const delivery = await sendOtpCodeEmail(email, data.properties.email_otp, locale, randomUUID(), "signup");
+  const delivery = await sendOtpCodeEmail(email, emailOtp, locale, randomUUID(), "signup");
   if (!delivery.sent) {
     console.error("Signup OTP email could not be delivered", delivery.error);
-    return jsonResponse({ error: "email_delivery_failed" }, 502);
+    return jsonResponse(
+      { error: "email_delivery_failed", cooldownRemaining: 60, verificationType },
+      502,
+    );
   }
 
-  return jsonResponse({ success: true, cooldownRemaining: 60 }, 200);
+  return jsonResponse({ success: true, cooldownRemaining: 60, verificationType }, 200);
 }

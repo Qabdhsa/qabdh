@@ -233,6 +233,8 @@ button { cursor: pointer; }
   font-size: .85rem;
   outline: none;
 }
+.field-input.field-input-icon-start { padding-inline-start: 2.75rem; }
+.field-input.field-input-icon-end { padding-inline-end: 3rem; }
 .field-input:focus { border-color: #059669; box-shadow: 0 0 0 3px rgba(5,150,105,.1); }
 .dark .field-input { border-color: #334155; background: #020617; color: #e2e8f0; }
 .file-input { width: 100%; font-size: .78rem; }

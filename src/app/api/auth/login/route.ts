@@ -35,10 +35,15 @@ export async function POST(request: NextRequest) {
 
   const { data, error } = await supabase.auth.signInWithPassword({ email, password: body.password });
   if (error || !data.user?.email) {
+    if (error?.code === "email_not_confirmed") {
+      return jsonResponse({ error: "email_not_confirmed" }, 403);
+    }
     return jsonResponse({ error: "invalid_credentials" }, 401);
   }
 
   const profile = await ensureAuthProfile(data.user, isLocale(body.locale) ? body.locale : "ar");
-  if (!profile.ok) return jsonResponse({ error: "profile_unavailable" }, 503);
+  if (!profile.ok) {
+    console.error("Password sign-in succeeded, but profile repair failed", data.user.id);
+  }
   return response;
 }

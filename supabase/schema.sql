@@ -563,6 +563,22 @@ as $$
   );
 $$;
 
+create or replace function public.get_auth_email_status(p_email text)
+returns text
+language sql
+stable
+security definer
+set search_path = pg_temp
+as $$
+  select case
+    when email_confirmed_at is null then 'unconfirmed'
+    else 'confirmed'
+  end
+  from auth.users
+  where lower(email) = lower(p_email)
+  limit 1;
+$$;
+
 create or replace function public.claim_transactional_email_event(
   p_event_key text,
   p_event_type text,
@@ -621,6 +637,8 @@ revoke all on function public.reserve_auth_email_send(text, text, uuid) from pub
 grant execute on function public.reserve_auth_email_send(text, text, uuid) to service_role;
 revoke all on function public.is_auth_link_current(uuid) from public, anon, authenticated;
 grant execute on function public.is_auth_link_current(uuid) to service_role;
+revoke all on function public.get_auth_email_status(text) from public, anon, authenticated;
+grant execute on function public.get_auth_email_status(text) to service_role;
 revoke all on function public.claim_transactional_email_event(text, text, uuid, text, jsonb) from public, anon, authenticated;
 grant execute on function public.claim_transactional_email_event(text, text, uuid, text, jsonb) to service_role;
 

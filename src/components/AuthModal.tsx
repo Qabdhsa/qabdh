@@ -2,14 +2,14 @@
 
 /* eslint-disable react-hooks/set-state-in-effect */
 
-import { FormEvent, useEffect, useState } from "react";
+import { FormEvent, useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { Eye, EyeOff, LoaderCircle, LockKeyhole, Mail, UserRound, X } from "lucide-react";
 import type { Locale } from "@/types/document";
 
 type Step = "signin" | "signup" | "otp" | "forgot" | "reset";
-type OtpType = "signup" | "recovery";
-type Feedback = { kind: "error" | "success"; message: string };
+type OtpType = "signup" | "recovery" | "magiclink";
+type Feedback = { kind: "error" | "success"; message: string; action?: "signin" | "signup" };
 type PendingAuth = { email: string; type: OtpType; resendAt: number };
 
 const pendingStorageKey = "qabdh_pending_auth_otp";
@@ -18,7 +18,7 @@ function isPendingAuth(value: unknown): value is PendingAuth {
   if (typeof value !== "object" || value === null) return false;
   return (
     "email" in value && typeof value.email === "string" &&
-    "type" in value && (value.type === "signup" || value.type === "recovery") &&
+    "type" in value && (value.type === "signup" || value.type === "recovery" || value.type === "magiclink") &&
     "resendAt" in value && typeof value.resendAt === "number"
   );
 }
@@ -45,6 +45,7 @@ export function AuthModal({
   const [remainingSeconds, setRemainingSeconds] = useState(0);
   const [loading, setLoading] = useState(false);
   const [feedback, setFeedback] = useState<Feedback | null>(null);
+  const verificationInFlight = useRef(false);
 
   useEffect(() => {
     if (!open || step === "otp" || step === "reset") return;
@@ -114,6 +115,12 @@ export function AuthModal({
     if (errorCode === "account_exists") {
       return ar ? "هذا البريد مسجل مسبقاً. سجّل الدخول بدلاً من إنشاء حساب جديد." : "This email is already registered. Sign in instead.";
     }
+    if (errorCode === "account_pending") {
+      return ar ? "لديك طلب تسجيل غير مكتمل. أدخل الرمز السابق أو أعد إرساله بعد انتهاء العداد." : "A signup is already pending. Enter the existing code or resend it when the countdown ends.";
+    }
+    if (errorCode === "email_not_confirmed") {
+      return ar ? "لم يتم تأكيد البريد بعد. أكمل التحقق أو أعد إرسال رمز التسجيل." : "This email is not confirmed yet. Verify it or request a new signup code.";
+    }
     if (errorCode === "invalid_or_expired_code") {
       return ar ? "الرمز غير صحيح أو انتهت صلاحيته. تحقق منه وحاول مجدداً." : "That code is invalid or expired. Check it and try again.";
     }
@@ -126,13 +133,14 @@ export function AuthModal({
     return ar ? "تعذر إكمال الطلب. حاول مرة أخرى بعد قليل." : "We couldn't complete that request. Please try again shortly.";
   }
 
-  async function startOtpFlow(type: OtpType) {
+  async function startOtpFlow(type: OtpType, isResend = false) {
     setLoading(true);
     setFeedback(null);
     try {
-      const path = type === "signup" ? "/api/auth/signup" : "/api/auth/forgot-password";
-      const payload = type === "signup"
-        ? { email, password, fullName }
+      const isSignupFlow = type !== "recovery";
+      const path = isSignupFlow ? "/api/auth/signup" : "/api/auth/forgot-password";
+      const payload = isSignupFlow
+        ? { email, password, fullName: type === "signup" ? fullName : undefined, resend: isResend }
         : { email };
       const { response, result } = await postJson(path, payload);
       const errorCode = getErrorCode(result);
@@ -141,19 +149,33 @@ export function AuthModal({
         typeof result.cooldownRemaining === "number"
           ? result.cooldownRemaining
           : 60;
+      const responseOtpType =
+        typeof result === "object" && result !== null && "verificationType" in result &&
+        result.verificationType === "magiclink"
+          ? "magiclink"
+          : type;
 
       if (response.status === 429) {
-        setPendingOtp(email, type, cooldownFromResponse);
+        setPendingOtp(email, responseOtpType, cooldownFromResponse);
         setStep("otp");
         setFeedback({ kind: "error", message: messageForError(errorCode) });
         return;
       }
       if (!response.ok) {
-        setFeedback({ kind: "error", message: messageForError(errorCode) });
+        if (errorCode === "account_pending" || errorCode === "email_delivery_failed") {
+          setPendingOtp(email, responseOtpType, cooldownFromResponse);
+          setCode("");
+          setStep("otp");
+        }
+        setFeedback({
+          kind: "error",
+          message: messageForError(errorCode),
+          action: errorCode === "account_exists" ? "signin" : undefined,
+        });
         return;
       }
 
-      setPendingOtp(email, type, cooldownFromResponse);
+      setPendingOtp(email, responseOtpType, cooldownFromResponse);
       setCode("");
       setStep("otp");
       setFeedback({
@@ -170,11 +192,21 @@ export function AuthModal({
 
   async function resendCode() {
     if (remainingSeconds > 0) return;
-    await startOtpFlow(otpType);
+    if (otpType !== "recovery" && !password) {
+      setFeedback({
+        kind: "error",
+        message: ar
+          ? "أدخل كلمة المرور التي اخترتها عند التسجيل لإرسال رمز جديد."
+          : "Enter the password you chose during signup to request a new code.",
+      });
+      return;
+    }
+    await startOtpFlow(otpType, otpType !== "recovery");
   }
 
   async function verifyCode(nextCode = code) {
-    if (!/^\d{6}$/.test(nextCode) || loading) return;
+    if (!/^\d{6}$/.test(nextCode) || loading || verificationInFlight.current) return;
+    verificationInFlight.current = true;
     setLoading(true);
     setFeedback(null);
     try {
@@ -200,6 +232,7 @@ export function AuthModal({
       console.error("Could not verify auth code", error);
       setFeedback({ kind: "error", message: ar ? "تعذر التحقق من الرمز. حاول مرة أخرى." : "Could not verify the code. Please try again." });
     } finally {
+      verificationInFlight.current = false;
       setLoading(false);
     }
   }
@@ -211,7 +244,12 @@ export function AuthModal({
     try {
       const { response, result } = await postJson("/api/auth/login", { email, password });
       if (!response.ok) {
-        setFeedback({ kind: "error", message: messageForError(getErrorCode(result)) });
+        const errorCode = getErrorCode(result);
+        setFeedback({
+          kind: "error",
+          message: messageForError(errorCode),
+          action: errorCode === "email_not_confirmed" ? "signup" : undefined,
+        });
         return;
       }
       finishAuthentication();
@@ -260,6 +298,11 @@ export function AuthModal({
   }
 
   function switchStep(nextStep: Step) {
+    if (nextStep === "signin" || nextStep === "signup") {
+      localStorage.removeItem(pendingStorageKey);
+      setCode("");
+      setResendAt(0);
+    }
     setStep(nextStep);
     setFeedback(null);
     setPassword("");
@@ -273,7 +316,7 @@ export function AuthModal({
     <div className="relative">
       <LockKeyhole className="absolute start-3 top-5 text-slate-400" size={17} aria-hidden="true" />
       <input
-        className={`${fieldClass} ps-10 pe-12`}
+        className={`${fieldClass} field-input-icon-start field-input-icon-end`}
         type={showPassword ? "text" : "password"}
         autoComplete={step === "signin" ? "current-password" : step === "reset" ? "new-password" : "new-password"}
         minLength={8}
@@ -361,7 +404,7 @@ export function AuthModal({
                 <span className="relative block">
                   <UserRound className="absolute start-3 top-5 text-slate-400" size={17} aria-hidden="true" />
                   <input
-                    className={`${fieldClass} ps-10`}
+                    className={`${fieldClass} field-input-icon-start`}
                     autoComplete="name"
                     minLength={2}
                     maxLength={120}
@@ -375,14 +418,14 @@ export function AuthModal({
             )}
             <label className="field-label mt-4 block">
               {ar ? "البريد الإلكتروني" : "Email"}
-              <span className="relative block">
+              <span className="relative block" dir="ltr">
                 <Mail className="absolute start-3 top-5 text-slate-400" size={17} aria-hidden="true" />
                 <input
                   type="email"
                   autoComplete="email"
                   autoCapitalize="none"
                   dir="ltr"
-                  className={`${fieldClass} ps-10`}
+                  className={`${fieldClass} field-input-icon-start`}
                   required
                   value={email}
                   onChange={(event) => setEmail(event.target.value)}
@@ -429,14 +472,14 @@ export function AuthModal({
           >
             <label className="field-label block">
               {ar ? "البريد الإلكتروني" : "Email"}
-              <span className="relative block">
+              <span className="relative block" dir="ltr">
                 <Mail className="absolute start-3 top-5 text-slate-400" size={17} aria-hidden="true" />
                 <input
                   type="email"
                   autoComplete="email"
                   autoCapitalize="none"
                   dir="ltr"
-                  className={`${fieldClass} ps-10`}
+                  className={`${fieldClass} field-input-icon-start`}
                   required
                   value={email}
                   onChange={(event) => setEmail(event.target.value)}
@@ -513,6 +556,24 @@ export function AuthModal({
             >
               {ar ? "تغيير البريد الإلكتروني" : "Change email"}
             </button>
+            {otpType !== "recovery" && (
+              <>
+                {!password && (
+                  <label className="field-label mt-4 block">
+                    {ar ? "كلمة المرور التي اخترتها" : "The password you chose"}
+                    {passwordInput}
+                  </label>
+                )}
+                <button
+                  type="button"
+                  disabled={loading}
+                  onClick={() => switchStep("signin")}
+                  className="mt-4 w-full text-center text-sm font-semibold text-emerald-700 underline dark:text-emerald-300"
+                >
+                  {ar ? "لدي حساب بالفعل — تسجيل الدخول" : "I already have an account — sign in"}
+                </button>
+              </>
+            )}
           </form>
         )}
 
@@ -530,7 +591,7 @@ export function AuthModal({
         )}
 
         {feedback && (
-          <p
+          <div
             role={feedback.kind === "error" ? "alert" : "status"}
             className={`mt-4 rounded-xl p-3 text-sm ${
               feedback.kind === "error"
@@ -538,8 +599,21 @@ export function AuthModal({
                 : "bg-emerald-50 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-200"
             }`}
           >
-            {feedback.message}
-          </p>
+            <p>{feedback.message}</p>
+            {feedback.action && (
+              <button
+                type="button"
+                className="mt-2 font-bold underline"
+                onClick={() => {
+                  if (feedback.action) switchStep(feedback.action);
+                }}
+              >
+                {feedback.action === "signin"
+                  ? (ar ? "الانتقال لتسجيل الدخول" : "Go to sign in")
+                  : (ar ? "الانتقال لإنشاء الحساب والتحقق" : "Continue signup and verify")}
+              </button>
+            )}
+          </div>
         )}
       </div>
     </div>

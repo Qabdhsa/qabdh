@@ -22,7 +22,7 @@ export async function POST(request: NextRequest) {
     typeof body.email !== "string" ||
     typeof body.token !== "string" ||
     !/^\d{6}$/.test(body.token) ||
-    (body.type !== "signup" && body.type !== "recovery") ||
+    (body.type !== "signup" && body.type !== "recovery" && body.type !== "magiclink") ||
     (body.locale !== undefined && !isLocale(body.locale))
   ) {
     return jsonResponse({ error: "invalid_request" }, 400);
@@ -51,9 +51,11 @@ export async function POST(request: NextRequest) {
       ? data.user.user_metadata.full_name
       : undefined;
   const profile = await ensureAuthProfile(data.user, locale, fullName);
-  if (!profile.ok) return jsonResponse({ error: "profile_unavailable" }, 503);
+  if (!profile.ok) {
+    console.error("OTP verification succeeded, but profile repair failed", data.user.id);
+  }
 
-  if (body.type === "signup") {
+  if (body.type === "signup" || body.type === "magiclink") {
     try {
       const welcome = await sendWelcomeEmail(data.user.id, data.user.email, locale);
       if (!welcome.sent && welcome.error !== "Email event is already sent or being delivered") {

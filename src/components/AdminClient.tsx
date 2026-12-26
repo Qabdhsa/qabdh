@@ -82,6 +82,110 @@ const record = (value: unknown): Record<string, unknown> =>
   typeof value === "object" && value !== null ? value as Record<string, unknown> : {};
 const text = (value: unknown, fallback = ""): string => typeof value === "string" ? value : fallback;
 const number = (value: unknown, fallback: number): number => typeof value === "number" && Number.isFinite(value) ? value : fallback;
+type BilingualText = { ar: string; en: string };
+
+function auditRoleText(role: string): BilingualText {
+  const roles: Record<string, BilingualText> = {
+    owner: { ar: "مالك", en: "Owner" },
+    support: { ar: "دعم", en: "Support" },
+    marketer: { ar: "مسوّق", en: "Marketer" },
+    developer: { ar: "مطوّر", en: "Developer" },
+    user: { ar: "مستخدم", en: "User" },
+  };
+  return roles[role] ?? { ar: "غير معروف", en: "Unknown" };
+}
+
+function auditActionText(action: string, target: Record<string, unknown>): BilingualText {
+  if (action === "ban_user") {
+    return target.banned === true
+      ? { ar: "إيقاف حساب", en: "Account suspended" }
+      : { ar: "إعادة تفعيل حساب", en: "Account reactivated" };
+  }
+  const actions: Record<string, BilingualText> = {
+    set_plan: { ar: "تحديث الاشتراك", en: "Subscription updated" },
+    reset_usage: { ar: "إعادة عدّاد الاستخدام", en: "Usage count reset" },
+    set_role: { ar: "تغيير صلاحية", en: "Role changed" },
+    update_template: { ar: "تعديل قالب", en: "Template updated" },
+    update_setting: { ar: "تحديث إعدادات الموقع", en: "Site settings updated" },
+    create_promo: { ar: "إنشاء رمز خصم", en: "Promo code created" },
+    toggle_promo: { ar: "تغيير حالة رمز خصم", en: "Promo code status changed" },
+  };
+  return actions[action] ?? {
+    ar: "إجراء إداري",
+    en: action.replace(/_/g, " ").replace(/\b\w/g, (letter) => letter.toUpperCase()),
+  };
+}
+
+function auditSettingText(key: string): BilingualText {
+  const settings: Record<string, BilingualText> = {
+    content: { ar: "محتوى الموقع", en: "Site content" },
+    pricing: { ar: "الأسعار", en: "Pricing" },
+    promo_banner: { ar: "الشريط الترويجي", en: "Promotion banner" },
+    integrations: { ar: "التكاملات", en: "Integrations" },
+    feature_flags: { ar: "مفاتيح المزايا", en: "Feature flags" },
+  };
+  return settings[key] ?? { ar: "إعداد آخر", en: key.replace(/_/g, " ") };
+}
+
+function auditTargetValue(key: string, value: unknown): BilingualText {
+  if (key === "duration" && typeof value === "string") {
+    const durations: Record<string, BilingualText> = {
+      month: { ar: "شهر واحد", en: "1 month" },
+      quarter: { ar: "3 أشهر", en: "3 months" },
+      year: { ar: "سنة واحدة", en: "1 year" },
+      lifetime: { ar: "مدى الحياة", en: "Lifetime" },
+      free: { ar: "مجاني", en: "Free" },
+    };
+    return durations[value] ?? { ar: value, en: value };
+  }
+  if (key === "role" && typeof value === "string") return auditRoleText(value);
+  if (key === "key" && typeof value === "string") return auditSettingText(value);
+  if (key === "banned" || key === "active") {
+    const enabled = value === true;
+    return enabled ? { ar: "مفعّل", en: "Enabled" } : { ar: "متوقف", en: "Disabled" };
+  }
+  if (key === "expiresAt" && typeof value === "string") {
+    const date = new Date(value);
+    if (Number.isFinite(date.getTime())) {
+      return {
+        ar: date.toLocaleDateString("ar-SA"),
+        en: date.toLocaleDateString("en-US"),
+      };
+    }
+  }
+  if (key === "usageLimit" && value === null) return { ar: "غير محدود", en: "Unlimited" };
+  if (key === "discountPercent" && typeof value === "number") return { ar: `${value}%`, en: `${value}%` };
+  if ((key === "templateId" || key === "promoId") && typeof value === "string") {
+    const shortId = value.slice(0, 8);
+    return { ar: `#${shortId}`, en: `#${shortId}` };
+  }
+  if (typeof value === "string" || typeof value === "number") return { ar: String(value), en: String(value) };
+  if (typeof value === "boolean") {
+    return value ? { ar: "نعم", en: "Yes" } : { ar: "لا", en: "No" };
+  }
+  return { ar: "—", en: "—" };
+}
+
+function auditTargetLabel(key: string): BilingualText {
+  const labels: Record<string, BilingualText> = {
+    email: { ar: "البريد", en: "Email" },
+    duration: { ar: "المدة", en: "Duration" },
+    role: { ar: "الصلاحية", en: "Role" },
+    banned: { ar: "الحالة", en: "Status" },
+    active: { ar: "الحالة", en: "Status" },
+    key: { ar: "الإعداد", en: "Setting" },
+    code: { ar: "الرمز", en: "Code" },
+    discountPercent: { ar: "الخصم", en: "Discount" },
+    expiresAt: { ar: "ينتهي في", en: "Expires" },
+    usageLimit: { ar: "حد الاستخدام", en: "Usage limit" },
+    templateId: { ar: "القالب", en: "Template" },
+    promoId: { ar: "رمز الخصم", en: "Promo" },
+  };
+  return labels[key] ?? {
+    ar: key.replace(/([A-Z])/g, " $1").replace(/_/g, " "),
+    en: key.replace(/([A-Z])/g, " $1").replace(/_/g, " "),
+  };
+}
 
 export function AdminClient({ role, actorEmail, profiles, documents, templates, auditLogs, settings, promoCodes, setupWarning }: Props) {
   const [tab, setTab] = useState<Tab>(
@@ -376,8 +480,35 @@ function Analytics({ profiles, documents }: { profiles: AdminProfile[]; document
 
 function AuditPanel({ logs }: { logs: AuditLog[] }) {
   return <section className="dashboard-section mt-7"><h2>سجل التدقيق</h2><div className="overflow-x-auto">
-    <table className="dashboard-table"><thead><tr><th>الموظف</th><th>الدور</th><th>الإجراء</th><th>الهدف</th><th>التاريخ</th></tr></thead>
-      <tbody>{logs.map((log) => <tr key={log.id}><td>{log.actor_email}</td><td>{log.actor_role}</td><td>{log.action}</td><td>{JSON.stringify(log.target_info)}</td><td>{new Date(log.created_at).toLocaleString("ar-SA")}</td></tr>)}</tbody>
+    <table className="dashboard-table">
+      <thead><tr><th>الموظف / Actor</th><th>الدور / Role</th><th>الإجراء / Action</th><th>التفاصيل / Details</th><th>التاريخ / Date</th></tr></thead>
+      <tbody>{logs.map((log) => {
+        const target = record(log.target_info);
+        const action = auditActionText(log.action, target);
+        const createdAt = new Date(log.created_at);
+        return <tr key={log.id}>
+          <td><span dir="ltr" className="block text-start">{log.actor_email}</span></td>
+          <td><span className="block">{auditRoleText(log.actor_role).ar}</span><span className="block text-xs text-slate-500 dark:text-slate-400">{auditRoleText(log.actor_role).en}</span></td>
+          <td><span className="block">{action.ar}</span><span className="block text-xs text-slate-500 dark:text-slate-400">{action.en}</span></td>
+          <td>
+            <div className="grid gap-1">
+              {Object.entries(target).length === 0
+                ? <span>—</span>
+                : Object.entries(target).map(([key, value]) => {
+                    const label = auditTargetLabel(key);
+                    const formattedValue = auditTargetValue(key, value);
+                    return <p key={key} className="text-xs leading-relaxed">
+                      <strong>{label.ar} / {label.en}:</strong>{" "}
+                      <bdi>{formattedValue.ar === formattedValue.en
+                        ? formattedValue.ar
+                        : `${formattedValue.ar} / ${formattedValue.en}`}</bdi>
+                    </p>;
+                  })}
+            </div>
+          </td>
+          <td><span className="block">{createdAt.toLocaleString("ar-SA")}</span><span dir="ltr" className="block text-xs text-slate-500 dark:text-slate-400">{createdAt.toLocaleString("en-US")}</span></td>
+        </tr>;
+      })}</tbody>
     </table>
   </div></section>;
 }

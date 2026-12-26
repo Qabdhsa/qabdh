@@ -3,13 +3,19 @@
 /* eslint-disable react-hooks/set-state-in-effect */
 
 import Link from "next/link";
-import { CalendarDays, Crown, Menu, Moon, Sun, X } from "lucide-react";
+import { CalendarDays, Crown, Menu, Moon, ShieldCheck, Sun, X } from "lucide-react";
 import { useEffect, useState } from "react";
 import { BrandLogo } from "@/components/BrandLogo";
 import { AuthModal } from "@/components/AuthModal";
 import { getDictionary } from "@/lib/i18n";
 import { createClient, isSupabaseConfigured } from "@/lib/supabase/client";
 import type { Locale } from "@/types/document";
+
+type AdminAccessRole = "owner" | "support" | "marketer" | "developer";
+
+function isAdminAccessRole(role: string | null | undefined): role is AdminAccessRole {
+  return role === "owner" || role === "support" || role === "marketer" || role === "developer";
+}
 
 export function Navbar({ locale }: { locale: Locale }) {
   const t = getDictionary(locale);
@@ -21,6 +27,7 @@ export function Navbar({ locale }: { locale: Locale }) {
   const [signingOut, setSigningOut] = useState(false);
   const [signOutError, setSignOutError] = useState("");
   const [subscription, setSubscription] = useState<{
+    role: "user" | AdminAccessRole;
     plan_tier: "free" | "pro";
     monthly_docs_count: number;
     usage_month: string;
@@ -98,7 +105,7 @@ export function Navbar({ locale }: { locale: Locale }) {
     async function loadProfile() {
       const [profileResult, pricingResult] = await Promise.all([
         supabase.from("profiles")
-          .select("plan_tier, monthly_docs_count, usage_month, subscription_end_date")
+          .select("role, plan_tier, monthly_docs_count, usage_month, subscription_end_date")
           .eq("id", authUserId)
           .maybeSingle(),
         supabase.from("site_settings").select("value").eq("key", "pricing").maybeSingle(),
@@ -164,6 +171,7 @@ export function Navbar({ locale }: { locale: Locale }) {
     subscription?.usage_month === currentMonth ? subscription.monthly_docs_count : 0;
   const isPro = subscription?.plan_tier === "pro" &&
     (!subscription.subscription_end_date || new Date(subscription.subscription_end_date).getTime() > now);
+  const canAccessAdmin = authReady && Boolean(authUserId) && isAdminAccessRole(subscription?.role);
 
   return (
     <>
@@ -185,6 +193,18 @@ export function Navbar({ locale }: { locale: Locale }) {
             <button onClick={toggleTheme} className="icon-button" aria-label="Toggle theme">
               {dark ? <Sun size={18} /> : <Moon size={18} />}
             </button>
+            {canAccessAdmin && (
+              <Link
+                href="/admin"
+                className="hidden items-center gap-2 rounded-xl border border-amber-300 bg-gradient-to-r from-amber-50 to-emerald-50 px-3 py-2 text-xs font-bold text-slate-800 shadow-sm transition hover:border-amber-400 dark:border-amber-700 dark:from-amber-950/60 dark:to-emerald-950/60 dark:text-slate-100 sm:inline-flex"
+              >
+                <ShieldCheck size={15} className="text-amber-600 dark:text-amber-400" aria-hidden="true" />
+                <span>{locale === "ar" ? "لوحة الإدارة" : "Admin"}</span>
+                <span className="rounded-md bg-white/80 px-1.5 py-0.5 text-[9px] font-black uppercase tracking-wide text-emerald-800 dark:bg-slate-900/80 dark:text-emerald-200">
+                  {subscription.role}
+                </span>
+              </Link>
+            )}
             {authReady && authUserId && subscription && (
               <Link
                 href={`${prefix}/pricing`}
@@ -225,6 +245,21 @@ export function Navbar({ locale }: { locale: Locale }) {
               <a href={`${prefix}/#builder`} onClick={() => setOpen(false)} className="nav-link">{t.navBuilder}</a>
               <Link href={`${prefix}/pricing`} onClick={() => setOpen(false)} className="nav-link">{t.navPricing}</Link>
               <Link href={`${prefix}/dashboard`} onClick={() => setOpen(false)} className="nav-link">{t.navDashboard}</Link>
+              {canAccessAdmin && (
+                <Link
+                  href="/admin"
+                  onClick={() => setOpen(false)}
+                  className="flex items-center justify-between rounded-xl border border-amber-300 bg-gradient-to-r from-amber-50 to-emerald-50 p-3 text-sm font-bold text-slate-800 dark:border-amber-700 dark:from-amber-950/60 dark:to-emerald-950/60 dark:text-slate-100"
+                >
+                  <span className="flex items-center gap-2">
+                    <ShieldCheck size={16} className="text-amber-600 dark:text-amber-400" aria-hidden="true" />
+                    {locale === "ar" ? "لوحة الإدارة" : "Admin"}
+                  </span>
+                  <span className="rounded-md bg-white/80 px-1.5 py-0.5 text-[9px] font-black uppercase tracking-wide text-emerald-800 dark:bg-slate-900/80 dark:text-emerald-200">
+                    {subscription.role}
+                  </span>
+                </Link>
+              )}
               {subscription && (
                 <Link href={`${prefix}/pricing`} className="rounded-xl bg-emerald-50 p-3 text-sm font-bold text-emerald-800 dark:bg-emerald-950 dark:text-emerald-200">
                   {isPro ? "احترافي • PRO 👑" : "مجاني • FREE"} · {isPro ? "فواتير بلا حدود" : `${usageCount}/${freeLimit}`}

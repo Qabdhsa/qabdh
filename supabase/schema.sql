@@ -76,6 +76,15 @@ create table if not exists public.device_limits (
 alter table public.device_limits
   add column if not exists account_id uuid references auth.users(id) on delete cascade;
 
+create table if not exists public.auth_handoffs (
+  request_hash text primary key check (request_hash ~ '^[0-9a-f]{64}$'),
+  expected_email_hash text not null check (expected_email_hash ~ '^[0-9a-f]{64}$'),
+  ip_hash text not null check (ip_hash ~ '^[0-9a-f]{64}$'),
+  encrypted_session text,
+  expires_at timestamptz not null,
+  created_at timestamptz not null default now()
+);
+
 create table if not exists public.admin_audit_logs (
   id uuid primary key default gen_random_uuid(),
   actor_id uuid not null references auth.users(id) on delete cascade,
@@ -124,6 +133,8 @@ create index if not exists clients_user_created_idx on public.clients(user_id, c
 create index if not exists popular_templates_usage_idx on public.popular_templates(usage_count desc);
 create index if not exists admin_audit_logs_created_idx on public.admin_audit_logs(created_at desc);
 create index if not exists expenses_user_month_idx on public.expenses(user_id, expense_date desc);
+create index if not exists auth_handoffs_ip_expiration_idx on public.auth_handoffs(ip_hash, expires_at);
+create index if not exists auth_handoffs_expiration_idx on public.auth_handoffs(expires_at);
 
 alter table public.profiles enable row level security;
 alter table public.clients enable row level security;
@@ -134,6 +145,7 @@ alter table public.admin_audit_logs enable row level security;
 alter table public.site_settings enable row level security;
 alter table public.promo_codes enable row level security;
 alter table public.expenses enable row level security;
+alter table public.auth_handoffs enable row level security;
 
 grant usage on schema public to anon, authenticated, service_role;
 grant select, insert, update, delete on public.profiles to authenticated;
@@ -149,6 +161,8 @@ grant select, insert, update, delete on public.site_settings to service_role;
 grant select on public.site_settings to anon, authenticated;
 grant select, insert, update, delete on public.promo_codes to service_role;
 grant select, insert, update, delete on public.expenses to authenticated, service_role;
+revoke all on table public.auth_handoffs from anon, authenticated;
+grant select, insert, update, delete on public.auth_handoffs to service_role;
 
 drop policy if exists "Users can read own profile" on public.profiles;
 create policy "Users can read own profile"

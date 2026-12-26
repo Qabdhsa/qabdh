@@ -1,14 +1,54 @@
 "use client";
 
 import { Mail, X } from "lucide-react";
-import { FormEvent, useState } from "react";
-import { createClient } from "@/lib/supabase/client";
+import { FormEvent, useEffect, useState } from "react";
+import { useRouter } from "next/navigation";
+import { decryptAuthHandoff, type EncryptedAuthHandoff } from "@/lib/auth-handoff-crypto";
+import { createClient, createEmailLinkClient } from "@/lib/supabase/client";
 import type { Locale } from "@/types/document";
 
 type AuthStatus = {
   kind: "success" | "error";
   message: string;
 };
+
+type HandoffPollResponse =
+  | { status: "pending" }
+  | { status: "ready"; encryptedSession: EncryptedAuthHandoff };
+
+function createHandoffToken(): string {
+  return Array.from(crypto.getRandomValues(new Uint8Array(32)), (byte) =>
+    byte.toString(16).padStart(2, "0"),
+  ).join("");
+}
+
+function isHandoffPollResponse(value: unknown): value is HandoffPollResponse {
+  if (typeof value !== "object" || value === null || !("status" in value)) return false;
+  if (value.status === "pending") return true;
+  return (
+    value.status === "ready" &&
+    "encryptedSession" in value &&
+    typeof value.encryptedSession === "object" &&
+    value.encryptedSession !== null &&
+    "iv" in value.encryptedSession &&
+    typeof value.encryptedSession.iv === "string" &&
+    "ciphertext" in value.encryptedSession &&
+    typeof value.encryptedSession.ciphertext === "string"
+  );
+}
+
+async function cancelHandoff(token: string): Promise<void> {
+  try {
+    const response = await fetch("/api/auth/handoff", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action: "cancel", token }),
+    });
+    if (!response.ok) console.error("Could not cancel auth handoff");
+  } catch (error) {
+    console.error("Could not reach auth handoff cancellation endpoint", error);
+  }
+}
 
 export function AuthModal({
   open,
@@ -22,15 +62,137 @@ export function AuthModal({
   const [email, setEmail] = useState("");
   const [status, setStatus] = useState<AuthStatus | null>(null);
   const [loading, setLoading] = useState(false);
+  const [handoffToken, setHandoffToken] = useState<string | null>(null);
+  const [waitingForHandoff, setWaitingForHandoff] = useState(false);
+  const router = useRouter();
+
+  useEffect(() => {
+    if (!open || !waitingForHandoff || !handoffToken) return;
+
+    const token = handoffToken;
+    let cancelled = false;
+
+    async function pollForHandoff() {
+      const expiresAt = Date.now() + 10 * 60 * 1000;
+      try {
+        while (!cancelled && Date.now() < expiresAt) {
+          const response = await fetch("/api/auth/handoff", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ action: "poll", token }),
+          });
+
+          if (response.status === 410) {
+            setStatus({
+              kind: "error",
+              message:
+                locale === "ar"
+                  ? "انتهت مهلة الدخول. أرسل رابطاً جديداً وحاول مرة أخرى."
+                  : "The sign-in request expired. Send a new link and try again.",
+            });
+            setWaitingForHandoff(false);
+            setHandoffToken(null);
+            await cancelHandoff(token);
+            return;
+          }
+          if (!response.ok) throw new Error(`Auth handoff polling failed (${response.status})`);
+
+          const result: unknown = await response.json();
+          if (!isHandoffPollResponse(result)) throw new Error("Invalid auth handoff response");
+          if (result.status === "ready") {
+            const payload = await decryptAuthHandoff(token, result.encryptedSession);
+            if (payload.email.toLowerCase() !== email.trim().toLowerCase()) {
+              throw new Error("The sign-in link belongs to a different email");
+            }
+
+            const supabase = createClient();
+            if (!supabase) throw new Error("Authentication is not configured");
+            const { data: userData, error: userError } = await supabase.auth.getUser(payload.accessToken);
+            if (userError) throw userError;
+            if (
+              !userData.user ||
+              userData.user?.email?.toLowerCase() !== email.trim().toLowerCase() ||
+              userData.user.id !== payload.userId
+            ) {
+              throw new Error("The verified email does not match the sign-in request");
+            }
+
+            const { error: sessionError } = await supabase.auth.setSession({
+              access_token: payload.accessToken,
+              refresh_token: payload.refreshToken,
+            });
+            if (sessionError) throw sessionError;
+
+            try {
+              const consumeResponse = await fetch("/api/auth/handoff", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ action: "consume", token }),
+              });
+              if (!consumeResponse.ok) console.error("Could not clear completed auth handoff");
+            } catch (error) {
+              console.error("Could not reach auth handoff cleanup endpoint", error);
+            }
+
+            if (cancelled) return;
+            setWaitingForHandoff(false);
+            setHandoffToken(null);
+            onClose();
+            router.replace(locale === "en" ? "/en/dashboard" : "/dashboard");
+            router.refresh();
+            return;
+          }
+
+          await new Promise((resolve) => setTimeout(resolve, 1500));
+        }
+
+        if (!cancelled) {
+          setStatus({
+            kind: "error",
+            message:
+              locale === "ar"
+                ? "ما وصلنا تأكيد الدخول. تأكد من فتح رابط البريد، أو أرسل رابطاً جديداً."
+                : "We haven't received sign-in confirmation. Open the email link or request a new one.",
+          });
+          setWaitingForHandoff(false);
+          setHandoffToken(null);
+          await cancelHandoff(token);
+        }
+      } catch (error) {
+        if (cancelled) return;
+        console.error("Could not complete cross-device sign-in", error);
+        setStatus({
+          kind: "error",
+          message:
+            locale === "ar"
+              ? "تعذر إكمال الدخول على الكمبيوتر. أرسل رابطاً جديداً وحاول مرة أخرى."
+              : "We couldn't finish sign-in on this computer. Send a new link and try again.",
+        });
+        setWaitingForHandoff(false);
+        setHandoffToken(null);
+        await cancelHandoff(token);
+      }
+    }
+
+    void pollForHandoff();
+    return () => {
+      cancelled = true;
+    };
+  }, [email, handoffToken, locale, onClose, open, router, waitingForHandoff]);
+
   if (!open) return null;
 
   async function submit(event: FormEvent) {
     event.preventDefault();
     setLoading(true);
     setStatus(null);
+    setWaitingForHandoff(false);
+    if (handoffToken) await cancelHandoff(handoffToken);
+    setHandoffToken(null);
+    let pendingToken: string | null = null;
 
     try {
-      const supabase = createClient();
+      const supabase = createEmailLinkClient();
       if (!supabase) {
         setStatus({
           kind: "error",
@@ -46,6 +208,28 @@ export function AuthModal({
       if (locale === "en") callbackUrl.searchParams.set("locale", "en");
 
       const normalizedEmail = email.trim().toLowerCase();
+      const token = createHandoffToken();
+      pendingToken = token;
+      callbackUrl.searchParams.set("handoff", token);
+
+      const startResponse = await fetch("/api/auth/handoff", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "start", token, email: normalizedEmail }),
+      });
+      if (!startResponse.ok) {
+        const message =
+          startResponse.status === 429
+            ? locale === "ar"
+              ? "أرسلت طلبات دخول كثيرة. انتظر قليلاً ثم حاول مرة أخرى."
+              : "Too many sign-in requests. Wait a moment and try again."
+            : locale === "ar"
+              ? "خدمة تسجيل الدخول غير متاحة الآن. حاول مرة أخرى بعد قليل."
+              : "Sign-in is temporarily unavailable. Please try again shortly.";
+        setStatus({ kind: "error", message });
+        return;
+      }
+
       const { error } = await supabase.auth.signInWithOtp({
         email: normalizedEmail,
         options: {
@@ -55,6 +239,7 @@ export function AuthModal({
       });
 
       if (error) {
+        await cancelHandoff(token);
         const redirectError = /redirect.*(not allowed|allow list)/i.test(error.message);
         const rateLimitError = /rate.?limit/i.test(error.message);
         setStatus({
@@ -76,26 +261,35 @@ export function AuthModal({
       }
 
       setEmail(normalizedEmail);
+      setHandoffToken(token);
+      setWaitingForHandoff(true);
       setStatus({
         kind: "success",
         message:
           locale === "ar"
-            ? "أرسلنا رابط الدخول إلى بريدك. افتح الرسالة واضغط «تسجيل الدخول»؛ سيعيدك الرابط إلى قَـبْـض."
-            : "We sent a sign-in link to your email. Open the message and select “Sign in” to return to Qabdh.",
+            ? "أرسلنا رابط الدخول إلى بريدك. افتحه من الجوال أو الكمبيوتر، واترك هذه الصفحة مفتوحة؛ سنكمل دخولك هنا تلقائياً."
+            : "We sent a sign-in link to your email. Open it on your phone or computer and keep this page open; we'll finish signing you in here.",
       });
     } catch (error) {
+      console.error("Could not send the sign-in link", error);
+      if (pendingToken) await cancelHandoff(pendingToken);
       setStatus({
         kind: "error",
         message:
-          error instanceof Error
-            ? error.message
-            : locale === "ar"
-              ? "تعذر الاتصال بخدمة الدخول. حاول مرة أخرى."
-              : "Could not reach the authentication service. Please try again.",
+          locale === "ar"
+            ? "تعذر الاتصال بخدمة الدخول. حاول مرة أخرى."
+            : "Could not reach the authentication service. Please try again.",
       });
     } finally {
       setLoading(false);
     }
+  }
+
+  function closeModal() {
+    if (handoffToken) void cancelHandoff(handoffToken);
+    setWaitingForHandoff(false);
+    setHandoffToken(null);
+    onClose();
   }
 
   return (
@@ -108,7 +302,7 @@ export function AuthModal({
               {locale === "ar" ? "رابط آمن يصلك على بريدك الإلكتروني" : "A secure link sent to your email"}
             </p>
           </div>
-          <button onClick={onClose} className="icon-button" aria-label="Close"><X size={18} /></button>
+          <button onClick={closeModal} className="icon-button" aria-label="Close"><X size={18} /></button>
         </div>
         <form onSubmit={submit} className="mt-6">
           <label className="field-label" htmlFor="auth-email">{locale === "ar" ? "البريد الإلكتروني" : "Email"}</label>

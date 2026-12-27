@@ -1,4 +1,4 @@
--- Qabdh v2.0 wallet, referral, promo redemption, and draft release schema.
+-- Qabdh v2.1 wallet, referral, promo redemption, and draft release schema.
 alter table public.profiles
   add column if not exists referral_code text,
   add column if not exists referred_by uuid references public.profiles(id) on delete set null,
@@ -528,7 +528,7 @@ insert into public.announcements
   (version, title_ar, title_en, body_ar, body_en, status, show_modal, published_at)
 values
   (
-    'v2.0',
+    'v2.1',
     'قَـبْـض يكبر مع نشاطك',
     'Qabdh grows with your business',
     'مسودة للمراجعة: رصيد مكافآت وإحالات، استبدال آمن لرصيد Pro، أكواد أيام تجريبية، ومستشار أعمال ذكي للمشتركين.',

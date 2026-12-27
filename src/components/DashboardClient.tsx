@@ -1085,7 +1085,7 @@ export function DashboardClient({ locale, freeMonthlyExports = 3, proPricing = {
             </form>
           </div>}
           {announcementModal && <div className="fixed inset-0 z-[65] grid place-items-center bg-slate-950/60 p-4" role="dialog" aria-modal="true" aria-labelledby="announcement-title">
-            <article className="w-full max-w-xl rounded-3xl border border-emerald-200 bg-white p-6 shadow-2xl dark:border-emerald-900 dark:bg-slate-900">
+            <article className="max-h-[calc(100dvh-2rem)] w-full max-w-xl overflow-y-auto rounded-3xl border border-emerald-200 bg-white p-6 shadow-2xl dark:border-emerald-900 dark:bg-slate-900">
               <div className="flex flex-wrap items-start justify-between gap-3">
                 <div><p className="section-eyebrow">{ar ? "تحديث جديد في قَـبْـض" : "What's new in Qabdh"}</p><h2 id="announcement-title" className="mt-2 text-2xl font-black">{ar ? announcementModal.title_ar : announcementModal.title_en}</h2></div>
                 <span className="rounded-full bg-emerald-100 px-3 py-1 text-sm font-bold text-emerald-800 dark:bg-emerald-950 dark:text-emerald-200">{announcementModal.version}</span>

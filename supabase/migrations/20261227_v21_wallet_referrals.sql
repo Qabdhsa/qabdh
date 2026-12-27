@@ -529,10 +529,22 @@ insert into public.announcements
 values
   (
     'v2.1',
-    'إدارة مشروعك من التسعير إلى التحصيل',
-    'Manage your project from pricing to payment',
-    'تساعدك أدوات Pro على إدارة المشروع من التسعير حتى التحصيل: احصل على تقديرات للأسعار والتكاليف بمساعدة الذكاء الاصطناعي، وقسّم مستحقاتك إلى عربون ودفعة متبقية وتابع حالتها. حوّل عرض السعر إلى إيصال عربون أو فاتورة نهائية، وجهّز تذكيراً مهذباً عبر واتساب، وحسّن صياغة الشروط. كما يقدّم مستشار الأعمال توصيات عملية استناداً إلى ملخص نشاطك.',
-    'Pro helps you manage projects from pricing through payment. Get AI-assisted price and cost estimates, split invoices into a deposit and a final payment, and track their status. Convert quotations into deposit receipts or final invoices, prepare polite WhatsApp reminders, and refine your terms. The business advisor provides practical recommendations based on your activity summary.',
+    'مزايا Pro الجديدة: من التسعير إلى التحصيل',
+    'New Pro tools: from pricing to payment',
+    'مع Pro، يمكنك إدارة عملك من تقدير السعر حتى تحصيل آخر دفعة:
+
+• تسعير أذكى: اقتراحات لثلاثة مستويات سعرية، مع تقدير ساعات العمل والتكاليف والتنبيه إلى المصاريف المحتملة. كما يساعدك الذكاء الاصطناعي على تحسين صياغة الشروط قبل إرسالها.
+• رؤية أوضح: يحلل مستشار قَـبْـض الذكي ملخص الإيرادات المحصّلة والدفعات المستحقة ومصروفات الشهر، ثم يقدم ثلاث توصيات عملية. يعتمد التحليل على أرقام إجمالية دون أسماء العملاء.
+• تحصيل أسهل: قسّم المستحقات إلى عربون ودفعة نهائية، وتابع حالة كل دفعة. حوّل عرض السعر إلى إيصال عربون أو فاتورة نهائية، وجهّز تذكيراً مهذباً للعميل عبر واتساب.
+• مكافآت الإحالة: شارك رابطك، وعند إتمام صديقك أول اشتراك Pro مدفوع تحصل على رصيد مكافآت يُستخدم لتجديد Pro داخل قَـبْـض.
+• تواصل مباشر: أرسل اقتراحاً أو بلّغ عن مشكلة من لوحة التحكم، وارجع إلى سجل «ما الجديد؟» لمراجعة التحديثات في أي وقت.',
+    'With Pro, manage your work from the first estimate through final payment:
+
+• Smarter pricing: get AI-assisted suggestions for three pricing tiers, estimated hours and costs, and reminders about potential hidden expenses. Use AI to refine your terms before sending.
+• Clearer insights: the Qabdh Advisor reviews summarized collected revenue, pending payments, and this month’s expenses, then gives three practical recommendations. It uses totals, not client names.
+• Easier collections: split an amount into a deposit and final payment, track each status, convert a quotation into a deposit receipt or final invoice, and prepare a polite WhatsApp reminder.
+• Referral rewards: share your link; when a friend completes their first paid Pro subscription, earn rewards credit toward a Pro renewal on Qabdh.
+• Your feedback matters: send an idea or report an issue from your dashboard, and revisit the update history whenever you like.',
     'draft',
     false,
     null

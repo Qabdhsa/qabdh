@@ -370,12 +370,17 @@ export function DocumentBuilder({ locale, aiEnabled = true, freeMonthlyExports =
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ text: data.terms, locale }),
       });
-      const result = await response.json() as { suggestion?: string; error?: string };
+      const result = await response.json() as { suggestion?: string; error?: string; code?: string };
       if (response.status === 403) {
         window.dispatchEvent(new CustomEvent("qabdh-open-pro"));
         return;
       }
-      if (!response.ok || !result.suggestion) throw new Error(result.error ?? "Could not enhance terms");
+      if (!response.ok || !result.suggestion) {
+        const message = result.code === "ai_unavailable" || result.code === "ai_not_configured"
+          ? locale === "ar" ? "خدمة الذكاء الاصطناعي غير متاحة حالياً. عدّل الشروط يدوياً وحاول لاحقاً." : "AI is temporarily unavailable. Edit the terms manually and try again later."
+          : result.error ?? "Could not enhance terms";
+        throw new Error(message);
+      }
       setTermsSuggestion(result.suggestion);
     } catch (error) {
       setTermsError(error instanceof Error ? error.message : "Could not enhance terms");

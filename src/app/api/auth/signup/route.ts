@@ -22,6 +22,7 @@ export async function POST(request: NextRequest) {
     typeof body.email !== "string" ||
     typeof body.password !== "string" ||
     (body.fullName !== undefined && typeof body.fullName !== "string") ||
+    (body.referralCode !== undefined && typeof body.referralCode !== "string") ||
     (body.resend !== undefined && typeof body.resend !== "boolean") ||
     (body.locale !== undefined && !isLocale(body.locale))
   ) {
@@ -31,11 +32,13 @@ export async function POST(request: NextRequest) {
   const email = normalizeEmail(body.email);
   const password = body.password;
   const fullName = typeof body.fullName === "string" ? body.fullName.trim() : "";
+  const referralCode = typeof body.referralCode === "string" ? body.referralCode.trim().toUpperCase() : "";
   const isResend = body.resend === true;
   const locale = isLocale(body.locale) ? body.locale : "ar";
   if (
     !isValidEmail(email) ||
     fullName.length > 120 ||
+    (referralCode !== "" && !/^[A-F0-9]{6,32}$/.test(referralCode)) ||
     (!isResend && fullName.length < 2) ||
     !isValidPassword(password)
   ) {
@@ -60,9 +63,7 @@ export async function POST(request: NextRequest) {
       type: "signup",
       email,
       password,
-      ...(fullName
-        ? { options: { data: { full_name: fullName, business_name: fullName } } }
-        : {}),
+      ...(fullName ? { options: { data: { full_name: fullName, business_name: fullName } } } : {}),
     });
 
   let { data, error } = await generateSignupLink();
@@ -109,6 +110,27 @@ export async function POST(request: NextRequest) {
       { error: alreadyRegistered ? "account_exists" : "auth_unavailable" },
       alreadyRegistered ? 409 : 503,
     );
+  }
+
+  if (referralCode) {
+    const signupUser = data.user;
+    if (!signupUser) {
+      console.error("Signup link did not return a user ID for referral capture");
+      return jsonResponse({ error: "auth_unavailable" }, 503);
+    }
+    const existingReferral = signupUser.app_metadata?.qabdh_referral_code;
+    if (typeof existingReferral !== "string" || !/^[A-F0-9]{6,32}$/i.test(existingReferral)) {
+      const { error: metadataError } = await admin.auth.admin.updateUserById(signupUser.id, {
+        app_metadata: {
+          ...signupUser.app_metadata,
+          qabdh_referral_code: referralCode,
+        },
+      });
+      if (metadataError) {
+        console.error("Could not securely store signup referral", metadataError.message);
+        return jsonResponse({ error: "auth_unavailable" }, 503);
+      }
+    }
   }
 
   const delivery = await sendOtpCodeEmail(email, emailOtp, locale, randomUUID(), "signup");

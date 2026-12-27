@@ -13,8 +13,8 @@ export function PricingPage({ locale, pricing }: { locale: Locale; pricing: { mo
     ? ["إنشاء المستند الأساسي بمساعدة التعبئة الذكية بالذكاء الاصطناعي", "معاينة فورية بلا حدود", `تحميل ${pricing.freeMonthlyExports} فواتير أو عروض أسعار شهرياً`, "شعار قَـبْـض أسفل المستند"]
     : ["Core document creation with AI Smart Fill", "Unlimited preview", `${pricing.freeMonthlyExports} PDF exports/month`, "Qabdh watermark"];
   const pro = locale === "ar"
-    ? ["كل مزايا المجاني مع صادرات PDF بلا حدود", "إزالة شعار قَـبْـض وتخصيص هوية المستند", "حفظ بيانات العملاء والمستندات سحابياً", "حاسبة تسعير المشاريع ومتابعة الإيراد وصافي الربح", "تقسيم الدفعات وتتبع العربون والدفعة المتبقية", "تحويل عرض السعر إلى إيصال عربون أو فاتورة نهائية", "تذكيرات واتساب للدفعات المستحقة", "تحسين الشروط والأحكام بالذكاء الاصطناعي"]
-    : ["Everything in Free with unlimited PDF exports", "Remove Qabdh watermark and customize your branding", "Cloud-saved clients and documents", "Project pricing, collected revenue, and net profit analytics", "Split payments and track deposits and balances", "Convert quotations into deposit receipts or final invoices", "WhatsApp reminders for pending payments", "AI-powered terms enhancement"];
+    ? ["كل مزايا المجاني مع صادرات PDF بلا حدود", "إزالة شعار قَـبْـض وتخصيص هوية المستند", "حفظ بيانات العملاء والمستندات سحابياً", "حاسبة تسعير المشاريع ومتابعة الإيراد وصافي الربح", "مستشار قَـبْـض الذكي واقتراح الأسعار بالذكاء الاصطناعي", "تقسيم الدفعات وتتبع العربون والدفعة المتبقية", "تحويل عرض السعر إلى إيصال عربون أو فاتورة نهائية", "تذكيرات واتساب للدفعات المستحقة", "تحسين الشروط والأحكام بالذكاء الاصطناعي"]
+    : ["Everything in Free with unlimited PDF exports", "Remove Qabdh watermark and customize your branding", "Cloud-saved clients and documents", "Project pricing, collected revenue, and net profit analytics", "AI Business Advisor and AI-assisted price suggestions", "Split payments and track deposits and balances", "Convert quotations into deposit receipts or final invoices", "WhatsApp reminders for pending payments", "AI-powered terms enhancement"];
   return (
     <>
     <main className="mx-auto max-w-6xl px-4 py-16 sm:px-6">

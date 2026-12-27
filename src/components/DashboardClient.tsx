@@ -1,6 +1,6 @@
 "use client";
 
-import { CalendarDays, CircleDollarSign, Clock3, Crown, Download, FileText, MessageCircle, Plus, Trash2, Users, X } from "lucide-react";
+import { CalendarDays, CircleDollarSign, Clock3, Copy, Crown, Download, FileText, Gift, MessageCircle, Plus, Sparkles, Trash2, Users, Wallet, X } from "lucide-react";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { DocumentPreview } from "@/components/DocumentPreview";
 import { ProUpgradeModal } from "@/components/ProUpgradeModal";
@@ -19,6 +19,8 @@ interface Profile {
   usage_month: string;
   subscription_end_date: string | null;
   last_seen_announcement_id: string | null;
+  referral_code: string;
+  wallet_balance: number;
 }
 
 interface DocumentRow {
@@ -80,7 +82,49 @@ interface ExpenseRow {
   created_at: string;
 }
 
+interface WalletTransactionRow {
+  id: string;
+  amount: number | string;
+  type: "referral_reward" | "admin_credit" | "subscription_redemption";
+  description: string;
+  created_at: string;
+}
+
+interface ReferralRow {
+  id: string;
+  status: "pending" | "rewarded";
+  reward_amount: number | string;
+  created_at: string;
+}
+
+interface PriceAdvice {
+  estimatedHours: number;
+  estimatedCosts: { materials: number; software: number; advertising: number; hourlyRate: number };
+  tiers: { basic: number; standard: number; pro: number };
+  hiddenCosts: string[];
+  disclaimer: string;
+}
+
 const currencyCodes: CurrencyCode[] = ["SAR", "AED", "KWD", "QAR", "BHD", "OMR", "USD"];
+
+function isPriceAdvice(value: unknown): value is PriceAdvice {
+  if (typeof value !== "object" || value === null) return false;
+  const result = value as Record<string, unknown>;
+  const costs = result.estimatedCosts as Record<string, unknown> | null;
+  const tiers = result.tiers as Record<string, unknown> | null;
+  return typeof result.estimatedHours === "number" &&
+    typeof result.disclaimer === "string" &&
+    Array.isArray(result.hiddenCosts) &&
+    result.hiddenCosts.every((item) => typeof item === "string") &&
+    typeof costs === "object" && costs !== null &&
+    ["materials", "software", "advertising", "hourlyRate"].every((key) => typeof costs[key] === "number") &&
+    typeof tiers === "object" && tiers !== null &&
+    ["basic", "standard", "pro"].every((key) => typeof tiers[key] === "number");
+}
+
+function isStringArray(value: unknown): value is string[] {
+  return Array.isArray(value) && value.every((item) => typeof item === "string");
+}
 
 export function DashboardClient({ locale, freeMonthlyExports = 3, proPricing = { monthly: 29, yearly: 199 } }: { locale: Locale; freeMonthlyExports?: number; proPricing?: { monthly: number; yearly: number } }) {
   const [profile, setProfile] = useState<Profile | null>(null);
@@ -115,6 +159,24 @@ export function DashboardClient({ locale, freeMonthlyExports = 3, proPricing = {
   const [feedbackCategory, setFeedbackCategory] = useState<"idea" | "bug" | "other">("idea");
   const [feedbackMessage, setFeedbackMessage] = useState("");
   const [feedbackStatus, setFeedbackStatus] = useState("");
+  const [activeTab, setActiveTab] = useState<"overview" | "rewards" | "calculator" | "documents">("overview");
+  const [walletTransactions, setWalletTransactions] = useState<WalletTransactionRow[]>([]);
+  const [referrals, setReferrals] = useState<ReferralRow[]>([]);
+  const [walletBusy, setWalletBusy] = useState(false);
+  const [walletError, setWalletError] = useState("");
+  const [walletStatus, setWalletStatus] = useState("");
+  const walletRedemptionKey = useRef<string | null>(null);
+  const [trialPromoCode, setTrialPromoCode] = useState("");
+  const [trialPromoStatus, setTrialPromoStatus] = useState("");
+  const [trialPromoBusy, setTrialPromoBusy] = useState(false);
+  const [advisorBusy, setAdvisorBusy] = useState(false);
+  const [advisorError, setAdvisorError] = useState("");
+  const [advisorRecommendations, setAdvisorRecommendations] = useState<string[]>([]);
+  const [pricingProject, setPricingProject] = useState("");
+  const [pricingBusy, setPricingBusy] = useState(false);
+  const [pricingError, setPricingError] = useState("");
+  const [pricingAdvice, setPricingAdvice] = useState<PriceAdvice | null>(null);
+  const [referralCopied, setReferralCopied] = useState(false);
 
   useEffect(() => {
     const monthTimer = setTimeout(
@@ -139,20 +201,34 @@ export function DashboardClient({ locale, freeMonthlyExports = 3, proPricing = {
       setSignedIn(true);
       const { data: profileData, error: profileError } = await supabase
         .from("profiles")
-        .select("business_name, logo_url, iban, plan_tier, monthly_docs_count, usage_month, subscription_end_date, last_seen_announcement_id")
+        .select("business_name, logo_url, iban, plan_tier, monthly_docs_count, usage_month, subscription_end_date, last_seen_announcement_id, referral_code, wallet_balance")
         .eq("id", auth.user.id)
         .maybeSingle();
       if (profileError) console.error("Could not load dashboard profile", profileError);
       const loadedProfile = profileData as Profile | null;
-      setProfile(loadedProfile);
+      setProfile(loadedProfile ? { ...loadedProfile, wallet_balance: Number(loadedProfile.wallet_balance) } : null);
       const activePro = hasActiveProSubscription(loadedProfile);
-      const [docsResult, clientsResult, announcementsResult] = await Promise.all([
+      const [docsResult, clientsResult, announcementsResult, walletResult, referralResult] = await Promise.all([
         supabase.from("documents").select("*").eq("user_id", auth.user.id).order("created_at", { ascending: false }),
         supabase.from("clients").select("*").eq("user_id", auth.user.id).order("created_at", { ascending: false }),
         supabase.from("announcements").select("id,version,title_ar,title_en,body_ar,body_en,show_modal,published_at").eq("status", "published").order("published_at", { ascending: true }),
+        supabase.from("wallet_transactions").select("id,amount,type,description,created_at").eq("user_id", auth.user.id).order("created_at", { ascending: false }).limit(50),
+        supabase.from("referrals").select("id,status,reward_amount,created_at").eq("referrer_id", auth.user.id).order("created_at", { ascending: false }).limit(100),
       ]);
       setDocuments((docsResult.data ?? []) as DocumentRow[]);
       setClients((clientsResult.data ?? []) as ClientRow[]);
+      if (walletResult.error) {
+        console.error("Could not load wallet history", walletResult.error);
+        setWalletError(locale === "ar" ? "تعذر تحميل رصيد المكافآت. حدّث مخطط قاعدة البيانات." : "Could not load rewards. Update the database schema.");
+      } else {
+        setWalletTransactions((walletResult.data ?? []) as WalletTransactionRow[]);
+      }
+      if (referralResult.error) {
+        console.error("Could not load referral history", referralResult.error);
+        setWalletError(locale === "ar" ? "تعذر تحميل سجل الإحالات." : "Could not load referrals.");
+      } else {
+        setReferrals((referralResult.data ?? []) as ReferralRow[]);
+      }
       if (activePro) {
         const [expensesResult, paymentsResult] = await Promise.all([
           supabase.from("expenses").select("*").eq("user_id", auth.user.id).order("expense_date", { ascending: false }),
@@ -564,6 +640,168 @@ export function DashboardClient({ locale, freeMonthlyExports = 3, proPricing = {
     setExpenses((current) => current.filter((expense) => expense.id !== id));
   }
 
+  async function requestBusinessInsights() {
+    setAdvisorBusy(true);
+    setAdvisorError("");
+    try {
+      const response = await fetch("/api/ai-business-advisor", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ locale }),
+      });
+      const result = await response.json() as { error?: string; recommendations?: unknown };
+      if (response.status === 403) {
+        window.dispatchEvent(new CustomEvent("qabdh-open-pro"));
+        return;
+      }
+      if (!response.ok || !isStringArray(result.recommendations)) {
+        throw new Error(result.error ?? "AI advisor unavailable");
+      }
+      setAdvisorRecommendations(result.recommendations);
+    } catch (error) {
+      console.error("Could not request AI business insights", error);
+      setAdvisorError(locale === "ar" ? "تعذر إنشاء التوصيات حالياً. حاول لاحقاً." : "Could not generate insights right now. Try again later.");
+    } finally {
+      setAdvisorBusy(false);
+    }
+  }
+
+  async function requestPricingAdvice() {
+    if (!pricingProject.trim()) {
+      setPricingError(locale === "ar" ? "اكتب وصفاً مختصراً للمشروع أولاً." : "Describe the project first.");
+      return;
+    }
+    setPricingBusy(true);
+    setPricingError("");
+    setPricingAdvice(null);
+    try {
+      const response = await fetch("/api/ai-price-advice", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ description: pricingProject, currency: quoteCurrency, locale }),
+      });
+      const result = await response.json() as unknown;
+      if (response.status === 403) {
+        window.dispatchEvent(new CustomEvent("qabdh-open-pro"));
+        return;
+      }
+      if (!response.ok || !isPriceAdvice(result)) {
+        const errorMessage = typeof result === "object" && result !== null && "error" in result && typeof result.error === "string"
+          ? result.error
+          : "AI pricing unavailable";
+        throw new Error(errorMessage);
+      }
+      setPricingAdvice(result);
+    } catch (error) {
+      console.error("Could not request AI pricing advice", error);
+      setPricingError(locale === "ar" ? "تعذر اقتراح السعر الآن. حاول مرة أخرى لاحقاً." : "Could not suggest pricing now. Please try again later.");
+    } finally {
+      setPricingBusy(false);
+    }
+  }
+
+  function applySuggestedPrice(price: number) {
+    if (!pricingAdvice || price <= 0) return;
+    const { materials, software, advertising, hourlyRate: suggestedHourlyRate } = pricingAdvice.estimatedCosts;
+    const estimatedCost = materials + software + advertising + pricingAdvice.estimatedHours * suggestedHourlyRate;
+    const margin = price > estimatedCost
+      ? Math.min(99.9, Math.max(0, (1 - estimatedCost / price) * 100))
+      : 0;
+    setMaterialCost(materials);
+    setSoftwareCost(software);
+    setAdvertisingCost(advertising);
+    setLaborHours(pricingAdvice.estimatedHours);
+    setHourlyRate(suggestedHourlyRate);
+    setProfitMargin(Number(margin.toFixed(1)));
+  }
+
+  async function redeemWalletForPro() {
+    if (walletBusy) return;
+    setWalletBusy(true);
+    setWalletError("");
+    setWalletStatus("");
+    walletRedemptionKey.current ??= window.crypto.randomUUID();
+    try {
+      const response = await fetch("/api/wallet/redeem", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ idempotencyKey: walletRedemptionKey.current }),
+      });
+      const result = await response.json() as {
+        error?: string;
+        success?: boolean;
+        walletBalance?: number;
+        subscriptionEndDate?: string;
+        alreadyProcessed?: boolean;
+      };
+      if (!response.ok || !result.success || typeof result.walletBalance !== "number" ||
+        typeof result.subscriptionEndDate !== "string") {
+        const message = result.error === "insufficient_balance"
+          ? (locale === "ar" ? "رصيد المكافآت أقل من سعر الاشتراك الشهري." : "Your rewards balance is below the monthly Pro price.")
+          : result.error === "lifetime_pro_active"
+            ? (locale === "ar" ? "لديك اشتراك Pro مدى الحياة بالفعل." : "Your account already has lifetime Pro.")
+            : (locale === "ar" ? "تعذر استبدال الرصيد. حاول مرة أخرى." : "Could not redeem rewards. Please try again.");
+        throw new Error(message);
+      }
+      const walletBalance = result.walletBalance;
+      const subscriptionEndDate = result.subscriptionEndDate;
+      walletRedemptionKey.current = null;
+      setProfile((current) => current ? {
+        ...current,
+        plan_tier: "pro",
+        subscription_end_date: subscriptionEndDate,
+        wallet_balance: walletBalance,
+      } : current);
+      setWalletStatus(locale === "ar" ? "تم تفعيل Pro وتمديد الاشتراك من تاريخ انتهائه الحالي." : "Pro activated and extended from your current expiry date.");
+      window.setTimeout(() => window.location.reload(), 1200);
+    } catch (error) {
+      console.error("Wallet redemption failed", error);
+      setWalletError(error instanceof Error ? error.message : (locale === "ar" ? "تعذر استبدال الرصيد." : "Could not redeem rewards."));
+    } finally {
+      setWalletBusy(false);
+    }
+  }
+
+  async function redeemDashboardTrialCode(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setTrialPromoBusy(true);
+    setTrialPromoStatus("");
+    try {
+      const response = await fetch("/api/promo/redeem", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ code: trialPromoCode.trim().toUpperCase() }),
+      });
+      const result = await response.json() as { error?: string; trialDays?: number };
+      if (!response.ok || !result.trialDays) {
+        const message = result.error === "promo_already_redeemed"
+          ? (locale === "ar" ? "سبق استخدام هذا الرمز على حسابك." : "This code has already been used on your account.")
+          : result.error === "sign_in_required"
+            ? (locale === "ar" ? "سجّل الدخول أولاً." : "Sign in first.")
+            : (locale === "ar" ? "الرمز غير صالح أو ليس رمز أيام تجربة." : "Invalid code or this is not a trial-days code.");
+        throw new Error(message);
+      }
+      setTrialPromoStatus(locale === "ar" ? `تم تفعيل Pro لمدة ${result.trialDays} يوم.` : `Pro activated for ${result.trialDays} days.`);
+      window.setTimeout(() => window.location.reload(), 1000);
+    } catch (error) {
+      setTrialPromoStatus(error instanceof Error ? error.message : (locale === "ar" ? "تعذر استرداد الرمز." : "Could not redeem code."));
+    } finally {
+      setTrialPromoBusy(false);
+    }
+  }
+
+  async function copyReferralLink() {
+    if (!profile?.referral_code) return;
+    try {
+      await navigator.clipboard.writeText(`https://qabdh.site/?ref=${encodeURIComponent(profile.referral_code)}`);
+      setReferralCopied(true);
+      window.setTimeout(() => setReferralCopied(false), 2000);
+    } catch (error) {
+      console.error("Could not copy referral link", error);
+      setWalletError(locale === "ar" ? "تعذر نسخ الرابط. انسخه يدوياً." : "Could not copy the link. Copy it manually.");
+    }
+  }
+
   const ar = locale === "ar";
   const totalQuoted = documents.reduce((sum, row) => sum + row.total, 0);
   const pending = documents.filter((row) => row.status !== "paid").reduce((sum, row) => sum + row.total, 0);
@@ -584,7 +822,7 @@ export function DashboardClient({ locale, freeMonthlyExports = 3, proPricing = {
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div><p className="section-eyebrow">{ar ? "مركز العمل" : "Workspace"}</p><h1 className="text-3xl font-black">{ar ? "لوحة التحكم" : "Dashboard"}</h1></div>
         <div className="flex flex-wrap items-center gap-2">
-          {signedIn && <a href="#whats-new" className="secondary-button">{ar ? "ما الجديد؟" : "What's new?"}</a>}
+          {signedIn && <button onClick={() => setActiveTab("overview")} className="secondary-button">{ar ? "ما الجديد؟" : "What's new?"}</button>}
           {signedIn && <button onClick={() => { setFeedbackStatus(""); setFeedbackOpen(true); }} className="secondary-button"><MessageCircle size={16} />{ar ? "اقتراحات وملاحظات" : "Feedback"}</button>}
           <span className="rounded-full bg-emerald-100 px-4 py-2 text-sm font-bold text-emerald-800 dark:bg-emerald-950 dark:text-emerald-200">{hasPro ? "PRO" : "FREE"}</span>
         </div>
@@ -634,11 +872,81 @@ export function DashboardClient({ locale, freeMonthlyExports = 3, proPricing = {
         <>
           {workflowError && <p role="alert" className="mt-5 rounded-xl border border-red-200 bg-red-50 p-3 text-sm text-red-800 dark:border-red-900 dark:bg-red-950 dark:text-red-200">{workflowError}</p>}
           {feedbackStatus && <p role="status" className="mt-5 rounded-xl border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-800 dark:border-emerald-900 dark:bg-emerald-950 dark:text-emerald-200">{feedbackStatus}</p>}
-          <div className="mt-8 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">{cards.map(({ label, value, icon: Icon }) => <article key={label} className="dashboard-card"><Icon className="text-emerald-600" size={22} /><p>{label}</p><strong>{value}</strong></article>)}</div>
-          <section className="dashboard-section">
+          <nav className="mt-8 flex flex-wrap gap-2" role="tablist" aria-label={ar ? "أقسام لوحة التحكم" : "Dashboard sections"}>
+            {([
+              ["overview", ar ? "النظرة العامة والمستشار الذكي" : "Overview & AI advisor"],
+              ["rewards", ar ? "رصيد المكافآت والإحالات" : "Rewards & referrals"],
+              ["calculator", ar ? "حاسبة التسعير والمصروفات" : "Pricing & expenses"],
+              ["documents", ar ? "المستندات والعملاء" : "Documents & clients"],
+            ] as const).map(([id, label]) => (
+              <button key={id} role="tab" aria-selected={activeTab === id} onClick={() => setActiveTab(id)}
+                className={`rounded-xl px-4 py-2 text-sm font-bold ${activeTab === id ? "bg-emerald-700 text-white" : "border border-slate-200 bg-white text-slate-800 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"}`}>
+                {label}
+              </button>
+            ))}
+          </nav>
+          <div hidden={activeTab !== "overview"} className="mt-5 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">{cards.map(({ label, value, icon: Icon }) => <article key={label} className="dashboard-card"><Icon className="text-emerald-600" size={22} /><p>{label}</p><strong>{value}</strong></article>)}</div>
+          <section hidden={activeTab !== "overview"} className="dashboard-section">
+            <div className="flex flex-wrap items-start justify-between gap-4">
+              <div><h2>{ar ? "مستشار قَـبْـض الذكي" : "Qabdh AI Business Advisor"}</h2><p className="mt-1 text-sm text-slate-600 dark:text-slate-300">{ar ? "ثلاث توصيات عملية مبنية على إجماليات نشاطك فقط، دون إرسال أسماء العملاء أو بيانات المستندات." : "Three practical suggestions based only on business totals. No client names or document details are sent."}</p></div>
+              {hasPro ? <button onClick={() => void requestBusinessInsights()} disabled={advisorBusy} className="primary-button disabled:opacity-60"><Sparkles size={16} />{advisorBusy ? (ar ? "جارٍ التحليل..." : "Analyzing...") : (ar ? "إنشاء التوصيات" : "Generate insights")}</button> : <button onClick={() => window.dispatchEvent(new CustomEvent("qabdh-open-pro"))} className="primary-button">{ar ? "ميزة Pro" : "Pro feature"}</button>}
+            </div>
+            {!hasPro && <p className="mt-3 text-sm text-slate-500">{ar ? "المستشار الذكي متاح للمشتركين في Pro." : "AI Business Insights is available with Pro."}</p>}
+            {advisorError && <p role="alert" className="mt-3 text-sm text-red-700 dark:text-red-300">{advisorError}</p>}
+            {advisorRecommendations.length > 0 && <ol className="mt-4 grid gap-3 md:grid-cols-3">{advisorRecommendations.map((item, index) => <li key={`${index}-${item}`} className="rounded-xl border border-emerald-200 bg-emerald-50/60 p-4 text-sm leading-7 dark:border-emerald-900 dark:bg-emerald-950/30"><span className="me-2 font-black text-emerald-700">{index + 1}.</span>{item}</li>)}</ol>}
+          </section>
+          <section hidden={activeTab !== "rewards"} className="dashboard-section">
+            <div className="flex flex-wrap items-start justify-between gap-4">
+              <div><p className="section-eyebrow">{ar ? "رصيد مكافآت قَـبْـض" : "Qabdh Rewards Credit"}</p><h2 className="mt-1 flex items-center gap-2"><Wallet className="text-emerald-600" />{Number(profile?.wallet_balance ?? 0).toFixed(2)} {ar ? "ر.س" : "SAR"}</h2></div>
+              {profile?.plan_tier === "pro" && !profile.subscription_end_date
+                ? <span className="rounded-full bg-emerald-100 px-3 py-1 text-sm font-bold text-emerald-800 dark:bg-emerald-950 dark:text-emerald-200">{ar ? "اشتراك Pro مدى الحياة" : "Lifetime Pro"}</span>
+                : <button onClick={() => void redeemWalletForPro()} disabled={walletBusy || Number(profile?.wallet_balance ?? 0) < proPricing.monthly} className="primary-button disabled:opacity-50">{walletBusy ? (ar ? "جارٍ الاستبدال..." : "Redeeming...") : (hasPro ? (ar ? `تمديد Pro مقابل ${proPricing.monthly} ر.س` : `Extend Pro · ${proPricing.monthly} SAR`) : (ar ? `تفعيل Pro مقابل ${proPricing.monthly} ر.س` : `Redeem for Pro · ${proPricing.monthly} SAR`))}</button>}
+            </div>
+            <p className="mt-2 text-sm text-slate-600 dark:text-slate-300">{ar ? "الرصيد يُستخدم داخل قَـبْـض لتجديد أو ترقية Pro فقط؛ لا يُسحب نقداً ولا يُحوّل بين الحسابات." : "Credit is only for Pro upgrades or renewals inside Qabdh. It is not cash-withdrawable or transferable."}</p>
+            {walletError && <p role="alert" className="mt-3 text-sm text-red-700 dark:text-red-300">{walletError}</p>}
+            {walletStatus && <p role="status" className="mt-3 text-sm text-emerald-700 dark:text-emerald-300">{walletStatus}</p>}
+            <div className="mt-5 rounded-xl border border-slate-200 p-4 dark:border-slate-700">
+              <h3 className="font-bold">{ar ? "دعوة الأصدقاء" : "Invite friends"}</h3>
+              <p className="mt-1 text-sm text-slate-500">{ar ? "تحصل على رصيد المكافأة مرة واحدة بعد أول دفعة Pro فعلية ومؤكدة من صديقك." : "Earn the referral credit once after your friend’s first confirmed paid Pro subscription."}</p>
+              <div className="mt-3 flex flex-wrap items-center gap-2">
+                <code dir="ltr" className="max-w-full break-all rounded-lg bg-slate-100 px-3 py-2 text-sm dark:bg-slate-800">{profile?.referral_code ? `https://qabdh.site/?ref=${profile.referral_code}` : "—"}</code>
+                <button onClick={() => void copyReferralLink()} disabled={!profile?.referral_code} className="secondary-button"><Copy size={15} />{referralCopied ? (ar ? "تم النسخ" : "Copied") : (ar ? "نسخ الرابط" : "Copy link")}</button>
+              </div>
+              <p className="mt-3 text-sm text-slate-600 dark:text-slate-300"><Gift size={15} className="me-1 inline" />{ar ? `${referrals.length} إحالة · ${referrals.filter((row) => row.status === "rewarded").length} مكتملة` : `${referrals.length} referrals · ${referrals.filter((row) => row.status === "rewarded").length} rewarded`}</p>
+            </div>
+            <form onSubmit={redeemDashboardTrialCode} className="mt-5 flex flex-wrap gap-2">
+              <input value={trialPromoCode} onChange={(event) => setTrialPromoCode(event.target.value.toUpperCase())} placeholder={ar ? "رمز أيام Pro التجريبية" : "Pro trial-days code"} className="field-input max-w-xs" />
+              <button disabled={trialPromoBusy || !trialPromoCode.trim()} className="secondary-button disabled:opacity-50">{trialPromoBusy ? "…" : ar ? "استرداد الرمز" : "Redeem code"}</button>
+              {trialPromoStatus && <p role="status" className="self-center text-sm">{trialPromoStatus}</p>}
+            </form>
+            <div className="mt-6 overflow-x-auto"><h3 className="mb-2 font-bold">{ar ? "سجل الرصيد" : "Credit history"}</h3>
+              {walletTransactions.length === 0 ? <p className="text-sm text-slate-500">{ar ? "لا توجد معاملات بعد." : "No wallet transactions yet."}</p> : <table className="dashboard-table"><thead><tr><th>{ar ? "النوع" : "Type"}</th><th>{ar ? "التفاصيل" : "Details"}</th><th>{ar ? "المبلغ" : "Amount"}</th><th>{ar ? "التاريخ" : "Date"}</th></tr></thead><tbody>
+                {walletTransactions.map((transaction) => <tr key={transaction.id}><td>{transaction.type === "referral_reward" ? (ar ? "مكافأة إحالة" : "Referral reward") : transaction.type === "subscription_redemption" ? (ar ? "استبدال Pro" : "Pro redemption") : (ar ? "تعديل إداري" : "Admin adjustment")}</td><td>{transaction.description}</td><td className={Number(transaction.amount) > 0 ? "text-emerald-700" : "text-slate-700"}>{Number(transaction.amount) > 0 ? "+" : ""}{Number(transaction.amount).toFixed(2)} SAR</td><td>{new Date(transaction.created_at).toLocaleDateString(ar ? "ar-SA" : "en-US")}</td></tr>)}
+              </tbody></table>}
+            </div>
+          </section>
+          <section hidden={activeTab !== "calculator"} className="dashboard-section">
             <h2>{ar ? "حاسبة تسعير المشاريع" : "Project pricing calculator"}</h2>
             {hasPro ? <>
               <p className="mb-4 text-sm text-slate-600 dark:text-slate-300">{ar ? "أدخل التكاليف وهامش الربح المطلوب؛ تفاصيل التكلفة تبقى لك ولا تظهر في عرض السعر." : "Enter your costs and target margin. Cost details stay private and are not shown in the quote."}</p>
+              <div className="mb-5 rounded-2xl border border-emerald-200 bg-emerald-50/50 p-4 dark:border-emerald-900 dark:bg-emerald-950/30">
+                <label className="field"><span>{ar ? "وصف المشروع لمستشار التسعير" : "Project description for AI pricing"}</span><textarea value={pricingProject} onChange={(event) => setPricingProject(event.target.value)} maxLength={1200} className="field-input min-h-20" placeholder={ar ? "مثال: تصميم متجر إلكتروني مع تصوير المنتجات..." : "e.g. Ecommerce site design with product photography..."} /></label>
+                <button type="button" onClick={() => void requestPricingAdvice()} disabled={pricingBusy} className="secondary-button mt-3 disabled:opacity-60"><Sparkles size={16} />{pricingBusy ? (ar ? "جارٍ تقدير السعر..." : "Estimating...") : (ar ? "اقتراح التكاليف والسعر بالذكاء الاصطناعي ✨" : "Suggest costs and price with AI ✨")}</button>
+                {pricingError && <p role="alert" className="mt-2 text-sm text-red-700 dark:text-red-300">{pricingError}</p>}
+                {pricingAdvice && <div className="mt-4">
+                  <p className="text-sm font-bold">{ar ? `ساعات تقديرية: ${pricingAdvice.estimatedHours}` : `Estimated hours: ${pricingAdvice.estimatedHours}`}</p>
+                  <div className="mt-3 grid gap-2 sm:grid-cols-3">
+                    {(["basic", "standard", "pro"] as const).map((tier) => <button key={tier} type="button" onClick={() => applySuggestedPrice(pricingAdvice.tiers[tier])} className="rounded-xl border border-emerald-200 bg-white p-3 text-start hover:border-emerald-500 dark:border-emerald-900 dark:bg-slate-900">
+                      <span className="block text-xs font-bold uppercase text-slate-500">{tier}</span>
+                      <strong className="mt-1 block">{pricingAdvice.tiers[tier].toLocaleString(ar ? "ar-SA" : "en-US", { maximumFractionDigits: 2 })} {quoteCurrency}</strong>
+                      <span className="mt-2 block text-xs text-emerald-700 dark:text-emerald-300">{ar ? "استخدام هذا السعر" : "Apply this price"}</span>
+                    </button>)}
+                  </div>
+                  <p className="mt-3 text-xs text-slate-600 dark:text-slate-300">{pricingAdvice.disclaimer}</p>
+                  <p className="mt-2 text-xs font-bold">{ar ? "تكاليف خفية محتملة:" : "Potential hidden costs:"}</p>
+                  <ul className="mt-1 list-inside list-disc text-xs text-slate-600 dark:text-slate-300">{pricingAdvice.hiddenCosts.map((item) => <li key={item}>{item}</li>)}</ul>
+                </div>}
+              </div>
               <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
                 <label className="field"><span>{ar ? "الخامات" : "Materials"}</span><input type="number" min="0" value={materialCost} onChange={(event) => setMaterialCost(Math.max(0, Number(event.target.value)))} className="field-input" /></label>
                 <label className="field"><span>{ar ? "البرامج" : "Software"}</span><input type="number" min="0" value={softwareCost} onChange={(event) => setSoftwareCost(Math.max(0, Number(event.target.value)))} className="field-input" /></label>
@@ -658,7 +966,7 @@ export function DashboardClient({ locale, freeMonthlyExports = 3, proPricing = {
               <button onClick={() => window.dispatchEvent(new CustomEvent("qabdh-open-pro"))} className="primary-button mt-4">{ar ? "استكشف Pro" : "Explore Pro"}</button>
             </div>}
           </section>
-          <section className="dashboard-section">
+          <section hidden={activeTab !== "calculator"} className="dashboard-section">
             <div className="flex flex-wrap items-start justify-between gap-3">
               <div><h2>{ar ? "صافي الربح التشغيلي لهذا الشهر" : "Operating net profit this month"}</h2><p className="text-sm text-slate-600 dark:text-slate-300">{ar ? "المبالغ المحصّلة دون الضريبة ناقص المصروفات المسجلة." : "Collected amounts excluding tax, minus recorded expenses."}</p></div>
               {!hasPro && <button onClick={() => window.dispatchEvent(new CustomEvent("qabdh-open-pro"))} className="primary-button">{ar ? "افتح ميزات Pro" : "Unlock Pro"}</button>}
@@ -681,7 +989,7 @@ export function DashboardClient({ locale, freeMonthlyExports = 3, proPricing = {
               </tbody></table></div>
             </> : <div className="mt-4 rounded-2xl border border-dashed border-slate-300 bg-slate-50 p-6 text-center dark:border-slate-600 dark:bg-slate-800"><p className="font-bold">{ar ? "تتبّع مصروفاتك وصافي ربحك مع Pro" : "Track expenses and net profit with Pro"}</p><p className="mt-2 text-sm text-slate-600 dark:text-slate-300">{ar ? "سجّل مصروفات نشاطك وشاهد صافي الربح الشهري في مكان واحد." : "Record business expenses and see your monthly net profit in one place."}</p></div>}
           </section>
-          <section className="dashboard-section">
+          <section hidden={activeTab !== "documents"} className="dashboard-section">
             <h2>{ar ? "المستندات المحفوظة" : "Saved documents"}</h2>
             {documents.length === 0 ? <p className="text-sm text-slate-500">{ar ? "لا توجد مستندات محفوظة بعد." : "No saved documents yet."}</p> : (
               <div className="overflow-x-auto"><table className="dashboard-table"><thead><tr><th>{ar ? "الرقم" : "Number"}</th><th>{ar ? "العميل" : "Client"}</th><th>{ar ? "الحالة" : "Status"}</th><th>{ar ? "الإجمالي" : "Total"}</th><th>{ar ? "الإجراءات" : "Actions"}</th></tr></thead><tbody>
@@ -710,7 +1018,7 @@ export function DashboardClient({ locale, freeMonthlyExports = 3, proPricing = {
               </tbody></table></div>
             )}
           </section>
-          <section className="dashboard-section">
+          <section hidden={activeTab !== "documents"} className="dashboard-section">
             <h2>{ar ? "الدفعات" : "Payments"}</h2>
             {!hasPro ? <div className="rounded-2xl border border-dashed border-slate-300 bg-slate-50 p-6 text-center dark:border-slate-600 dark:bg-slate-800">
               <p className="font-bold">{ar ? "تقسيم الدفعات وتتبعها من مزايا Pro" : "Payment schedules are a Pro feature"}</p>
@@ -737,7 +1045,7 @@ export function DashboardClient({ locale, freeMonthlyExports = 3, proPricing = {
               </tbody></table></div>
             )}
           </section>
-          <section id="whats-new" className="dashboard-section scroll-mt-24">
+          <section id="whats-new" hidden={activeTab !== "overview"} className="dashboard-section scroll-mt-24">
             <h2>{ar ? "ما الجديد؟" : "What's new?"}</h2>
             {announcements.length === 0 ? <p className="text-sm text-slate-500">{ar ? "لا توجد تحديثات منشورة حالياً." : "No updates have been published yet."}</p> : <div className="grid gap-3">
               {[...announcements].reverse().map((announcement) => (
@@ -752,11 +1060,11 @@ export function DashboardClient({ locale, freeMonthlyExports = 3, proPricing = {
               ))}
             </div>}
           </section>
-          <section className="dashboard-section">
+          <section hidden={activeTab !== "documents"} className="dashboard-section">
             <h2>{ar ? "دليل العملاء" : "Address book"}</h2>
             {clients.length === 0 ? <p className="text-sm text-slate-500">{ar ? "لا يوجد عملاء محفوظون." : "No saved clients."}</p> : <div className="grid gap-3 sm:grid-cols-2">{clients.map((row) => <article key={row.id} className="rounded-xl border border-slate-200 p-4 dark:border-slate-700"><strong>{row.name}</strong><p className="text-sm text-slate-500">{row.company}</p><button onClick={() => applyClient(row)} className="secondary-button mt-3">{ar ? "استخدام العميل" : "Use client"}</button></article>)}</div>}
           </section>
-          <section className="dashboard-section">
+          <section hidden={activeTab !== "documents"} className="dashboard-section">
             <h2>{ar ? "ملف المُرسِل" : "Sender profile"}</h2>
             <p className="text-sm text-slate-500">{profile?.business_name || (ar ? "لم يتم إعداد ملف المُرسِل بعد." : "No sender profile configured.")}</p>
             {profile?.iban && <p className="mt-2 text-sm">{profile.iban}</p>}

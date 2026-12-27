@@ -97,6 +97,7 @@ export function DocumentBuilder({ locale, aiEnabled = true, freeMonthlyExports =
   const [termsLoading, setTermsLoading] = useState(false);
   const [termsError, setTermsError] = useState("");
   const [termsSuggestion, setTermsSuggestion] = useState("");
+  const [termsFallback, setTermsFallback] = useState(false);
   const [saveStatus, setSaveStatus] = useState("");
   const [fullscreen, setFullscreen] = useState(false);
   const [plan, setPlan] = useState<PlanTier>("free");
@@ -364,15 +365,21 @@ export function DocumentBuilder({ locale, aiEnabled = true, freeMonthlyExports =
     setTermsLoading(true);
     setTermsError("");
     setTermsSuggestion("");
+    setTermsFallback(false);
     try {
       const response = await fetch("/api/ai-enhance-terms", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ text: data.terms, locale }),
       });
-      const result = await response.json() as { suggestion?: string; error?: string; code?: string };
+      const result = await response.json() as { suggestion?: string; fallbackSuggestion?: string; error?: string; code?: string };
       if (response.status === 403) {
         window.dispatchEvent(new CustomEvent("qabdh-open-pro"));
+        return;
+      }
+      if (result.fallbackSuggestion) {
+        setTermsSuggestion(result.fallbackSuggestion);
+        setTermsFallback(true);
         return;
       }
       if (!response.ok || !result.suggestion) {
@@ -627,13 +634,14 @@ export function DocumentBuilder({ locale, aiEnabled = true, freeMonthlyExports =
                 {termsLoading ? (locale === "ar" ? "جارٍ تحسين الصياغة..." : "Improving wording...") : (locale === "ar" ? `✨ تحسين الصياغة${plan === "pro" ? "" : " · Pro"}` : `✨ Improve wording${plan === "pro" ? "" : " · Pro"}`)}
               </button>
               {termsError && <p role="alert" className="text-sm text-red-700 dark:text-red-300">{termsError}</p>}
+              {termsFallback && <p role="status" className="rounded-lg bg-amber-50 p-3 text-sm text-amber-900 dark:bg-amber-950 dark:text-amber-100">{locale === "ar" ? "تعذر الاتصال بالذكاء الاصطناعي. هذه صياغة إرشادية جاهزة وليست نتيجة ذكاء اصطناعي؛ راجعها وعدّلها قبل اعتمادها." : "AI is unavailable. This is a manual starter template, not an AI result; review and edit it before applying."}</p>}
               {termsSuggestion && (
                 <div className="grid gap-3 rounded-xl border border-emerald-200 bg-emerald-50/70 p-3 dark:border-emerald-900 dark:bg-emerald-950/40">
                   <label className="field">
                     <span>{locale === "ar" ? "راجع الصياغة المقترحة وعدّلها قبل اعتمادها" : "Review and edit the suggestion before applying"}</span>
                     <textarea value={termsSuggestion} onChange={(event) => setTermsSuggestion(event.target.value)} className={`${inputClass} min-h-24`} />
                   </label>
-                  <button type="button" onClick={() => { updateData("terms", termsSuggestion); setTermsSuggestion(""); }} className="primary-button w-fit">
+                  <button type="button" onClick={() => { updateData("terms", termsSuggestion); setTermsSuggestion(""); setTermsFallback(false); }} className="primary-button w-fit">
                     {locale === "ar" ? "اعتماد الصياغة" : "Apply wording"}
                   </button>
                 </div>

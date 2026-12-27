@@ -58,7 +58,7 @@ export default async function AdminPage() {
     const [profilesResult, docsResult] = await Promise.all([
       admin
         .from("profiles")
-        .select("id,email,plan_tier,monthly_docs_count,usage_month,subscription_end_date,role,created_at")
+        .select("id,email,plan_tier,monthly_docs_count,usage_month,subscription_end_date,role,created_at,referral_code,wallet_balance")
         .order("created_at", { ascending: false }),
       role === "owner"
         ? admin.from("documents").select("id,user_id,total,status,doc_type,created_at").order("created_at", { ascending: false })
@@ -102,7 +102,7 @@ export default async function AdminPage() {
   }
 
   if (role === "owner") {
-    const promoResult = await admin.from("promo_codes").select("id,code,discount_percent,expires_at,usage_limit,usage_count,provider_discount_id,is_active,created_at").order("created_at", { ascending: false });
+    const promoResult = await admin.from("promo_codes").select("id,code,promo_type,discount_percent,trial_days,expires_at,max_uses,usage_limit,usage_count,provider_discount_id,is_active,created_at").order("created_at", { ascending: false });
     if (promoResult.error) {
       console.error("Failed to load promo codes", promoResult.error);
       setupWarning = "طبّق تحديث supabase/schema.sql لتفعيل إدارة رموز الخصم.";

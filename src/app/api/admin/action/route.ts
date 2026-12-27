@@ -1,16 +1,18 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createClient } from "@supabase/supabase-js";
 import { createServerSupabase } from "@/lib/supabase/server";
+import { hasSameOrigin } from "@/lib/auth/route";
 import { sendProUpgradeEmail } from "@/lib/emails/send";
 
 type AdminRole = "owner" | "support" | "marketer" | "developer";
 type EffectiveRole = AdminRole | "user";
 
 interface AdminActionBody {
-  action?: "set_plan" | "reset_usage" | "set_role" | "ban_user" | "update_template" | "update_setting" | "create_promo" | "toggle_promo" | "save_announcement" | "update_feedback_status";
+  action?: "set_plan" | "reset_usage" | "set_role" | "ban_user" | "update_template" | "update_setting" | "create_promo" | "toggle_promo" | "save_announcement" | "update_feedback_status" | "wallet_adjustment";
   targetEmail?: string;
   planTier?: "free" | "pro";
-  duration?: "month" | "quarter" | "year" | "lifetime" | "free";
+  duration?: "day" | "two_days" | "three_days" | "week" | "two_weeks" | "month" | "quarter" | "year" | "lifetime" | "custom_days" | "free";
+  customDays?: number;
   role?: "user" | "support" | "marketer" | "developer" | "owner";
   banned?: boolean;
   templateId?: string;
@@ -18,12 +20,15 @@ interface AdminActionBody {
   labelEn?: string;
   promptAr?: string;
   promptEn?: string;
-  key?: "content" | "pricing" | "promo_banner" | "integrations" | "feature_flags";
+  key?: "content" | "pricing" | "promo_banner" | "integrations" | "feature_flags" | "referral_settings";
   value?: Record<string, unknown>;
   promoId?: string;
   code?: string;
   discountPercent?: number;
+  promoType?: "discount" | "trial";
+  trialDays?: number;
   expiresAt?: string;
+  maxUses?: number | null;
   usageLimit?: number | null;
   providerDiscountId?: string;
   announcementId?: string;
@@ -36,9 +41,13 @@ interface AdminActionBody {
   showModal?: boolean;
   feedbackId?: string;
   feedbackStatus?: "new" | "in_progress" | "resolved";
+  amount?: number;
+  note?: string;
+  idempotencyKey?: string;
 }
 
 export async function POST(request: NextRequest) {
+  if (!hasSameOrigin(request)) return NextResponse.json({ error: "Invalid request origin" }, { status: 403 });
   if (Number(request.headers.get("content-length") ?? 0) > 60000) {
     return NextResponse.json({ error: "Request is too large" }, { status: 413 });
   }
@@ -164,7 +173,7 @@ export async function POST(request: NextRequest) {
         ? ["owner", "developer"].includes(actorRole)
         : actorRole === "owner";
     if (!permittedKeys) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
-    if (!["content", "pricing", "promo_banner", "integrations", "feature_flags"].includes(body.key)) {
+    if (!["content", "pricing", "promo_banner", "integrations", "feature_flags", "referral_settings"].includes(body.key)) {
       return NextResponse.json({ error: "Invalid setting key" }, { status: 400 });
     }
     if (JSON.stringify(body.value).length > 50000) {
@@ -175,6 +184,12 @@ export async function POST(request: NextRequest) {
       if (![monthly, yearly, freeMonthlyExports].every((value) => typeof value === "number" && Number.isFinite(value) && Number.isInteger(value) && value >= 0 && value <= 100000)) {
         return NextResponse.json({ error: "Invalid pricing values" }, { status: 400 });
       }
+    }
+    if (body.key === "referral_settings" &&
+      (typeof body.value.rewardSar !== "number" || !Number.isFinite(body.value.rewardSar) ||
+        body.value.rewardSar < 1 || body.value.rewardSar > 10000 ||
+        Math.round(body.value.rewardSar * 100) !== body.value.rewardSar * 100)) {
+      return NextResponse.json({ error: "Referral reward must be between 1 and 10,000 SAR with at most two decimals" }, { status: 400 });
     }
     if (body.key === "feature_flags" && (!["aiSmartFill", "maintenanceMode"].every((key) => typeof body.value?.[key] === "boolean"))) {
       return NextResponse.json({ error: "Invalid feature flag values" }, { status: 400 });
@@ -210,28 +225,44 @@ export async function POST(request: NextRequest) {
     if (actorRole !== "owner") return NextResponse.json({ error: "Forbidden" }, { status: 403 });
     const code = body.code?.trim().toUpperCase();
     if (!code || !/^[A-Z0-9_-]{3,32}$/.test(code)) return NextResponse.json({ error: "Invalid promo code" }, { status: 400 });
-    if (!Number.isInteger(body.discountPercent) || (body.discountPercent ?? 0) < 1 || (body.discountPercent ?? 0) > 100) {
+    const promoType = body.promoType ?? "discount";
+    if (promoType !== "discount" && promoType !== "trial") return NextResponse.json({ error: "Invalid promo type" }, { status: 400 });
+    if (promoType === "discount" &&
+      (!Number.isInteger(body.discountPercent) || (body.discountPercent ?? 0) < 1 || (body.discountPercent ?? 0) > 100)) {
       return NextResponse.json({ error: "Discount must be between 1 and 100" }, { status: 400 });
     }
-    if (body.usageLimit !== null && body.usageLimit !== undefined &&
-      (!Number.isInteger(body.usageLimit) || body.usageLimit < 1)) {
+    if (promoType === "trial" &&
+      (!Number.isInteger(body.trialDays) || (body.trialDays ?? 0) < 1 || (body.trialDays ?? 0) > 3650)) {
+      return NextResponse.json({ error: "Trial days must be between 1 and 3650" }, { status: 400 });
+    }
+    const maxUses = body.maxUses ?? body.usageLimit ?? null;
+    if (maxUses !== null && (!Number.isInteger(maxUses) || maxUses < 1)) {
       return NextResponse.json({ error: "Usage limit must be a positive whole number" }, { status: 400 });
     }
-    if (body.providerDiscountId && body.providerDiscountId.length > 128) {
+    if (promoType === "discount" && body.providerDiscountId && body.providerDiscountId.length > 128) {
       return NextResponse.json({ error: "Payment provider discount ID is too long" }, { status: 400 });
+    }
+    if (promoType === "discount" && !body.providerDiscountId?.trim()) {
+      return NextResponse.json({ error: "Provider discount ID is required for discount codes" }, { status: 400 });
+    }
+    if (promoType === "trial" && body.providerDiscountId) {
+      return NextResponse.json({ error: "Trial codes cannot use a provider discount ID" }, { status: 400 });
     }
     if (body.expiresAt && !Number.isFinite(new Date(body.expiresAt).getTime())) {
       return NextResponse.json({ error: "Invalid promo expiration date" }, { status: 400 });
     }
     const { data, error } = await admin.from("promo_codes").insert({
       code,
-      discount_percent: body.discountPercent,
+      promo_type: promoType,
+      discount_percent: promoType === "discount" ? body.discountPercent : null,
+      trial_days: promoType === "trial" ? body.trialDays : null,
       expires_at: body.expiresAt || null,
-      usage_limit: body.usageLimit ?? null,
-      provider_discount_id: body.providerDiscountId || null,
+      usage_limit: maxUses,
+      max_uses: maxUses,
+      provider_discount_id: promoType === "discount" ? body.providerDiscountId?.trim() || null : null,
     }).select("id").single();
     if (error) return NextResponse.json({ error: error.message }, { status: 400 });
-    targetInfo = { promoId: data.id, code };
+    targetInfo = { promoId: data.id, code, promoType, maxUses, ...(promoType === "trial" ? { trialDays: body.trialDays } : { discountPercent: body.discountPercent }) };
   } else if (body.action === "toggle_promo") {
     if (actorRole !== "owner" || !body.promoId || typeof body.banned !== "boolean") {
       return NextResponse.json({ error: "Forbidden" }, { status: 403 });
@@ -239,6 +270,34 @@ export async function POST(request: NextRequest) {
     const { error } = await admin.from("promo_codes").update({ is_active: body.banned }).eq("id", body.promoId);
     if (error) return NextResponse.json({ error: error.message }, { status: 500 });
     targetInfo = { promoId: body.promoId, active: body.banned };
+  } else if (body.action === "wallet_adjustment") {
+    if (actorRole !== "owner") return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+    const email = body.targetEmail?.trim().toLowerCase();
+    const amount = body.amount;
+    const note = body.note?.trim();
+    if (!email || typeof amount !== "number" || !Number.isFinite(amount) ||
+      amount === 0 || Math.abs(amount) > 100000 || Math.round(amount * 100) !== amount * 100 ||
+      !note || note.length < 3 || note.length > 240 ||
+      typeof body.idempotencyKey !== "string" ||
+      !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(body.idempotencyKey)) {
+      return NextResponse.json({ error: "Invalid wallet adjustment" }, { status: 400 });
+    }
+    const { data: target, error: targetError } = await admin.from("profiles")
+      .select("id,email")
+      .eq("email", email)
+      .maybeSingle();
+    if (targetError || !target) return NextResponse.json({ error: "Target user not found" }, { status: 404 });
+    const { data: balance, error } = await admin.rpc("adjust_wallet_balance", {
+      p_user_id: target.id,
+      p_amount: amount,
+      p_description: note,
+      p_idempotency_key: body.idempotencyKey,
+    });
+    if (error) {
+      const insufficient = error.message.includes("Wallet balance cannot be negative");
+      return NextResponse.json({ error: insufficient ? "Wallet balance cannot be negative" : "Wallet adjustment failed" }, { status: insufficient ? 409 : 500 });
+    }
+    targetInfo = { email: target.email, amount, note, walletBalance: balance };
   } else {
     if (!body.targetEmail) return NextResponse.json({ error: "Target email is required" }, { status: 400 });
     const { data: target, error: targetError } = await admin
@@ -255,13 +314,24 @@ export async function POST(request: NextRequest) {
       if (actorRole === "support" && body.duration === "free") {
         return NextResponse.json({ error: "Support can only upgrade customers" }, { status: 403 });
       }
-      if (!body.duration || !["month", "quarter", "year", "lifetime", "free"].includes(body.duration)) {
+      const validDurations = ["day", "two_days", "three_days", "week", "two_weeks", "month", "quarter", "year", "lifetime", "custom_days", "free"];
+      if (!body.duration || !validDurations.includes(body.duration)) {
         return NextResponse.json({ error: "Invalid subscription duration" }, { status: 400 });
       }
       if (actorRole === "support" && body.duration === "lifetime") {
         return NextResponse.json({ error: "Support cannot grant lifetime subscriptions" }, { status: 403 });
       }
-      const days = body.duration === "month" ? 30 : body.duration === "quarter" ? 90 : body.duration === "year" ? 365 : null;
+      if (body.duration === "custom_days" &&
+        (!Number.isInteger(body.customDays) || (body.customDays ?? 0) < 1 || (body.customDays ?? 0) > 3650)) {
+        return NextResponse.json({ error: "Custom duration must be between 1 and 3650 days" }, { status: 400 });
+      }
+      const durationDays: Record<string, number> = {
+        day: 1, two_days: 2, three_days: 3, week: 7, two_weeks: 14,
+        month: 30, quarter: 90, year: 365,
+      };
+      const days = body.duration === "custom_days"
+        ? body.customDays ?? 0
+        : durationDays[body.duration] ?? null;
       const existingExpiry = target.plan_tier === "pro" && target.subscription_end_date
         ? new Date(target.subscription_end_date).getTime()
         : 0;
@@ -294,7 +364,7 @@ export async function POST(request: NextRequest) {
           emailWarning = "pro_email_delivery_failed";
         }
       }
-      targetInfo = { email: target.email, duration: body.duration };
+      targetInfo = { email: target.email, duration: body.duration, ...(body.duration === "custom_days" ? { customDays: days } : {}) };
     } else if (body.action === "reset_usage") {
       if (actorRole !== "owner") return NextResponse.json({ error: "Forbidden" }, { status: 403 });
       const { error } = await admin

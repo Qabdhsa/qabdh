@@ -48,6 +48,13 @@ export function AuthModal({
   const verificationInFlight = useRef(false);
 
   useEffect(() => {
+    const referralCode = new URLSearchParams(window.location.search).get("ref")?.trim().toUpperCase();
+    if (referralCode && /^[A-F0-9]{6,32}$/.test(referralCode)) {
+      localStorage.setItem("qabdh_referral_code", referralCode);
+    }
+  }, []);
+
+  useEffect(() => {
     if (!open || step === "otp" || step === "reset") return;
     try {
       const saved = localStorage.getItem(pendingStorageKey);
@@ -139,8 +146,9 @@ export function AuthModal({
     try {
       const isSignupFlow = type !== "recovery";
       const path = isSignupFlow ? "/api/auth/signup" : "/api/auth/forgot-password";
+      const referralCode = type === "signup" ? localStorage.getItem("qabdh_referral_code") : null;
       const payload = isSignupFlow
-        ? { email, password, fullName: type === "signup" ? fullName : undefined, resend: isResend }
+        ? { email, password, fullName: type === "signup" ? fullName : undefined, referralCode: referralCode ?? undefined, resend: isResend }
         : { email };
       const { response, result } = await postJson(path, payload);
       const errorCode = getErrorCode(result);
@@ -282,6 +290,7 @@ export function AuthModal({
 
   function finishAuthentication() {
     localStorage.removeItem(pendingStorageKey);
+    localStorage.removeItem("qabdh_referral_code");
     setFeedback(null);
     onClose();
     const home = ar ? "/" : "/en";

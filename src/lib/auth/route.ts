@@ -138,6 +138,17 @@ export async function ensureAuthProfile(
     }
   }
 
+  const referralCode = user.app_metadata?.qabdh_referral_code;
+  if (typeof referralCode === "string" && /^[A-F0-9]{6,32}$/i.test(referralCode)) {
+    const { error } = await admin.rpc("register_referral", {
+      p_user_id: user.id,
+      p_code: referralCode.toUpperCase(),
+    });
+    if (error) {
+      console.error("Could not register signup referral", error.message);
+    }
+  }
+
   const ownerEmail = normalizeEmail(process.env.SUPER_ADMIN_EMAIL ?? "qabdh.app@gmail.com");
   if (normalizeEmail(user.email) === ownerEmail) {
     const { error } = await admin.from("profiles").update({ role: "owner" }).eq("id", user.id);

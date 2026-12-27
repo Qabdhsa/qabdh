@@ -1,10 +1,10 @@
 "use client";
 
 import { BarChart3, FileText, Search, ShieldCheck, Users } from "lucide-react";
-import { useEffect, useMemo, useState, type FormEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 
 export type AdminRole = "owner" | "support" | "marketer" | "developer";
-type SettingKey = "content" | "pricing" | "promo_banner" | "integrations" | "feature_flags";
+type SettingKey = "content" | "pricing" | "promo_banner" | "integrations" | "feature_flags" | "referral_settings";
 type Tab = "overview" | "users" | "team" | "templates" | "audit" | "analytics" | "content" | "pricing" | "promos" | "integrations" | "feedbacks" | "announcements";
 
 export interface AdminSetting {
@@ -15,8 +15,11 @@ export interface AdminSetting {
 export interface PromoCode {
   id: string;
   code: string;
-  discount_percent: number;
+  promo_type: "discount" | "trial";
+  discount_percent: number | null;
+  trial_days: number | null;
   expires_at: string | null;
+  max_uses: number | null;
   usage_limit: number | null;
   usage_count: number;
   provider_discount_id: string | null;
@@ -29,6 +32,8 @@ export interface AdminProfile {
   email?: string;
   business_name?: string;
   plan_tier: "free" | "pro";
+  wallet_balance?: number;
+  referral_code?: string;
   monthly_docs_count?: number;
   usage_month?: string;
   subscription_end_date?: string | null;
@@ -132,6 +137,7 @@ function auditActionText(action: string, target: Record<string, unknown>): Bilin
     update_template: { ar: "تعديل قالب", en: "Template updated" },
     update_setting: { ar: "تحديث إعدادات الموقع", en: "Site settings updated" },
     create_promo: { ar: "إنشاء رمز خصم", en: "Promo code created" },
+    wallet_adjustment: { ar: "تعديل رصيد المكافآت", en: "Rewards credit adjusted" },
     toggle_promo: { ar: "تغيير حالة رمز خصم", en: "Promo code status changed" },
   };
   return actions[action] ?? {
@@ -157,6 +163,12 @@ function auditTargetValue(key: string, value: unknown): BilingualText {
       month: { ar: "شهر واحد", en: "1 month" },
       quarter: { ar: "3 أشهر", en: "3 months" },
       year: { ar: "سنة واحدة", en: "1 year" },
+      day: { ar: "يوم واحد", en: "1 day" },
+      two_days: { ar: "يومان", en: "2 days" },
+      three_days: { ar: "3 أيام", en: "3 days" },
+      week: { ar: "أسبوع", en: "1 week" },
+      two_weeks: { ar: "أسبوعان", en: "2 weeks" },
+      custom_days: { ar: "مدة مخصصة", en: "Custom duration" },
       lifetime: { ar: "مدى الحياة", en: "Lifetime" },
       free: { ar: "مجاني", en: "Free" },
     };
@@ -177,7 +189,7 @@ function auditTargetValue(key: string, value: unknown): BilingualText {
       };
     }
   }
-  if (key === "usageLimit" && value === null) return { ar: "غير محدود", en: "Unlimited" };
+  if ((key === "usageLimit" || key === "maxUses") && value === null) return { ar: "غير محدود", en: "Unlimited" };
   if (key === "discountPercent" && typeof value === "number") return { ar: `${value}%`, en: `${value}%` };
   if ((key === "templateId" || key === "promoId") && typeof value === "string") {
     const shortId = value.slice(0, 8);
@@ -200,8 +212,13 @@ function auditTargetLabel(key: string): BilingualText {
     key: { ar: "الإعداد", en: "Setting" },
     code: { ar: "الرمز", en: "Code" },
     discountPercent: { ar: "الخصم", en: "Discount" },
+    trialDays: { ar: "أيام التجربة", en: "Trial days" },
+    amount: { ar: "المبلغ", en: "Amount" },
+    note: { ar: "الملاحظة", en: "Note" },
+    promoType: { ar: "نوع الرمز", en: "Promo type" },
     expiresAt: { ar: "ينتهي في", en: "Expires" },
     usageLimit: { ar: "حد الاستخدام", en: "Usage limit" },
+    maxUses: { ar: "حد الاستخدام", en: "Maximum uses" },
     templateId: { ar: "القالب", en: "Template" },
     promoId: { ar: "رمز الخصم", en: "Promo" },
   };
@@ -216,6 +233,7 @@ export function AdminClient({ role, actorEmail, profiles, documents, templates, 
     role === "owner" ? "overview" : role === "support" ? "users" : role === "developer" ? "integrations" : "analytics",
   );
   const [toast, setToast] = useState("");
+  const actionInFlight = useRef(false);
   const setting = (key: SettingKey) => settings.find((item) => item.key === key)?.value ?? {};
   const tabs: Array<{ id: Tab; label: string }> =
     role === "owner"
@@ -239,6 +257,9 @@ export function AdminClient({ role, actorEmail, profiles, documents, templates, 
           : [{ id: "integrations", label: "التكاملات" }];
 
   async function perform(body: Record<string, unknown>) {
+    if (actionInFlight.current) return;
+    actionInFlight.current = true;
+    let reloadScheduled = false;
     setToast("");
     try {
       const response = await fetch("/api/admin/action", {
@@ -255,8 +276,11 @@ export function AdminClient({ role, actorEmail, profiles, documents, templates, 
         ? "تم تحديث الخطة، لكن تعذر إرسال رسالة التفعيل."
         : "تم الحفظ بنجاح.");
       window.setTimeout(() => window.location.reload(), result.emailWarning ? 2500 : 700);
+      reloadScheduled = true;
     } catch {
       setToast("تعذر الاتصال بالخادم. حاول مرة أخرى.");
+    } finally {
+      if (!reloadScheduled) actionInFlight.current = false;
     }
   }
 
@@ -287,7 +311,7 @@ export function AdminClient({ role, actorEmail, profiles, documents, templates, 
         {tab === "audit" && role === "owner" && <AuditPanel logs={auditLogs} />}
         {tab === "analytics" && role === "marketer" && <Analytics profiles={profiles} documents={documents} />}
         {tab === "content" && role === "owner" && <ContentPanel value={setting("content")} perform={perform} />}
-        {tab === "pricing" && role === "owner" && <PricingPanel pricing={setting("pricing")} promo={setting("promo_banner")} perform={perform} />}
+        {tab === "pricing" && role === "owner" && <PricingPanel pricing={setting("pricing")} promo={setting("promo_banner")} referralSettings={setting("referral_settings")} perform={perform} />}
         {tab === "promos" && role === "owner" && <PromoPanel promos={promoCodes} perform={perform} />}
         {tab === "integrations" && (role === "owner" || role === "developer") && <IntegrationsPanel integrations={setting("integrations")} flags={setting("feature_flags")} perform={perform} />}
         {tab === "feedbacks" && (role === "owner" || role === "support") && <FeedbackPanel feedbacks={feedbacks} perform={perform} />}
@@ -322,6 +346,19 @@ function Metric({ icon, label, value }: { icon: React.ReactNode; label: string; 
 function UsersPanel({ role, profiles, perform }: { role: AdminRole; profiles: AdminProfile[]; perform: Action }) {
   const [query, setQuery] = useState("");
   const filtered = useMemo(() => profiles.filter((profile) => (profile.email ?? "").toLowerCase().includes(query.toLowerCase())), [profiles, query]);
+  function adjustWallet(profile: AdminProfile, direction: 1 | -1) {
+    const amountElement = document.getElementById(`wallet-amount-${profile.id}`) as HTMLInputElement | null;
+    const noteElement = document.getElementById(`wallet-note-${profile.id}`) as HTMLInputElement | null;
+    const amount = Number(amountElement?.value);
+    const note = noteElement?.value.trim() ?? "";
+    void perform({
+      action: "wallet_adjustment",
+      targetEmail: profile.email,
+      amount: direction * amount,
+      note,
+      idempotencyKey: crypto.randomUUID(),
+    });
+  }
   return <section className="dashboard-section mt-7">
     <div className="flex flex-wrap items-center justify-between gap-3">
       <h2>المستخدمون والاشتراكات</h2>
@@ -334,14 +371,23 @@ function UsersPanel({ role, profiles, perform }: { role: AdminRole; profiles: Ad
         <td>{profile.subscription_end_date ? new Date(profile.subscription_end_date).toLocaleDateString("ar-SA") : profile.plan_tier === "pro" ? "مدى الحياة" : "-"}</td>
         <td><div className="flex flex-wrap gap-2">
           <select aria-label="مدة الاشتراك" id={`duration-${profile.id}`} className="field-input min-w-36">
-            <option value="month">شهر واحد</option><option value="quarter">3 أشهر</option><option value="year">سنة</option>
+            <option value="day">يوم واحد</option><option value="two_days">يومان</option><option value="three_days">3 أيام</option>
+            <option value="week">أسبوع</option><option value="two_weeks">أسبوعان</option><option value="month">شهر واحد</option>
+            <option value="quarter">3 أشهر</option><option value="year">سنة</option><option value="custom_days">مدة مخصصة</option>
             {role === "owner" && <option value="lifetime">مدى الحياة</option>}
           </select>
+          <input type="number" min="1" max="3650" step="1" aria-label="عدد الأيام المخصص" id={`custom-days-${profile.id}`} placeholder="أيام مخصصة" className="field-input w-28" />
           <button onClick={() => {
             const duration = (document.getElementById(`duration-${profile.id}`) as HTMLSelectElement | null)?.value ?? "month";
-            void perform({ action: "set_plan", targetEmail: profile.email, duration });
+            const customDays = Number((document.getElementById(`custom-days-${profile.id}`) as HTMLInputElement | null)?.value);
+            void perform({ action: "set_plan", targetEmail: profile.email, duration, ...(duration === "custom_days" ? { customDays } : {}) });
           }} className="secondary-button">تفعيل Pro</button>
           {role === "owner" && <>
+            <span className="self-center text-xs text-slate-500">رصيد: {Number(profile.wallet_balance ?? 0).toFixed(2)} ر.س</span>
+            <input type="number" min="0.01" step="0.01" id={`wallet-amount-${profile.id}`} aria-label="مبلغ تعديل الرصيد" placeholder="مبلغ" className="field-input w-24" />
+            <input id={`wallet-note-${profile.id}`} aria-label="ملاحظة تعديل الرصيد" placeholder="سبب التعديل" maxLength={240} className="field-input w-36" />
+            <button onClick={() => adjustWallet(profile, 1)} className="secondary-button">إضافة رصيد</button>
+            <button onClick={() => adjustWallet(profile, -1)} className="secondary-button">خصم رصيد</button>
             <button onClick={() => void perform({ action: "set_plan", targetEmail: profile.email, duration: "free" })} className="secondary-button">تخفيض Free</button>
             <button onClick={() => void perform({ action: "reset_usage", targetEmail: profile.email })} className="secondary-button">إعادة الاستخدام</button>
             <button onClick={() => void perform({ action: "ban_user", targetEmail: profile.email, banned: true })} className="secondary-button">إيقاف</button>
@@ -393,10 +439,11 @@ function ContentPanel({ value, perform }: { value: Record<string, unknown>; perf
   </section>;
 }
 
-function PricingPanel({ pricing, promo, perform }: { pricing: Record<string, unknown>; promo: Record<string, unknown>; perform: Action }) {
+function PricingPanel({ pricing, promo, referralSettings, perform }: { pricing: Record<string, unknown>; promo: Record<string, unknown>; referralSettings: Record<string, unknown>; perform: Action }) {
   const [monthly, setMonthly] = useState(number(pricing.monthly, 29));
   const [yearly, setYearly] = useState(number(pricing.yearly, 199));
   const [freeLimit, setFreeLimit] = useState(number(pricing.freeMonthlyExports, 3));
+  const [referralReward, setReferralReward] = useState(number(referralSettings.rewardSar, 10));
   const [promoEnabled, setPromoEnabled] = useState(Boolean(promo.enabled));
   const [textAr, setTextAr] = useState(text(promo.textAr));
   const [textEn, setTextEn] = useState(text(promo.textEn));
@@ -410,6 +457,14 @@ function PricingPanel({ pricing, promo, perform }: { pricing: Record<string, unk
     </div>
     <button onClick={() => void perform({ action: "update_setting", key: "pricing", value: { monthly, yearly, freeMonthlyExports: freeLimit } })} className="primary-button mt-4">حفظ الأسعار</button>
     <div className="mt-8 border-t border-slate-200 pt-5 dark:border-slate-700">
+      <h3 className="font-bold">رصيد مكافآت الإحالة</h3>
+      <p className="mt-1 text-sm text-slate-600 dark:text-slate-300">مكافأة واحدة عند أول اشتراك مدفوع مؤكد للمدعو. الرصيد داخل المنصة فقط ولا يُسحب نقداً.</p>
+      <div className="mt-3 flex max-w-md gap-3">
+        <label className="field flex-1"><span>قيمة المكافأة (ر.س)</span><input type="number" min="1" max="10000" step="0.01" value={referralReward} onChange={(event) => setReferralReward(Number(event.target.value))} className="field-input" /></label>
+        <button onClick={() => void perform({ action: "update_setting", key: "referral_settings", value: { rewardSar: referralReward } })} className="secondary-button self-end">حفظ المكافأة</button>
+      </div>
+    </div>
+    <div className="mt-8 border-t border-slate-200 pt-5 dark:border-slate-700">
       <label className="flex items-center gap-3 font-bold"><input type="checkbox" checked={promoEnabled} onChange={(event) => setPromoEnabled(event.target.checked)} />تفعيل شريط العرض أعلى الموقع</label>
       <div className="mt-4 grid gap-3 md:grid-cols-2">
         <input aria-label="نص العرض بالعربية" value={textAr} onChange={(event) => setTextAr(event.target.value)} className="field-input" placeholder="خصم لفترة محدودة" />
@@ -422,23 +477,37 @@ function PricingPanel({ pricing, promo, perform }: { pricing: Record<string, unk
 
 function PromoPanel({ promos, perform }: { promos: PromoCode[]; perform: Action }) {
   const [code, setCode] = useState("");
+  const [promoType, setPromoType] = useState<"discount" | "trial">("discount");
   const [discount, setDiscount] = useState(10);
+  const [trialDays, setTrialDays] = useState(7);
   const [expiresAt, setExpiresAt] = useState("");
   const [usageLimit, setUsageLimit] = useState("");
   const [providerDiscountId, setProviderDiscountId] = useState("");
   return <section className="dashboard-section mt-7">
     <h2>رموز الخصم</h2>
-    <p className="text-sm text-slate-600 dark:text-slate-300">لخصم فعلي عند الدفع، اربط الرمز بمعرّف الخصم المقابل لدى مزود الدفع.</p>
-    <div className="mt-4 grid gap-3 md:grid-cols-5">
+    <p className="text-sm text-slate-600 dark:text-slate-300">تُستخدم الأكواد مرة واحدة لكل حساب وتخضع لحد الاستخدام المحدد.</p>
+    <div className="mt-4 grid gap-3 md:grid-cols-6">
       <input value={code} onChange={(event) => setCode(event.target.value.toUpperCase())} placeholder="CODE" className="field-input" />
-      <input type="number" min="1" max="100" value={discount} onChange={(event) => setDiscount(Number(event.target.value))} aria-label="نسبة الخصم" className="field-input" />
+      <select value={promoType} onChange={(event) => setPromoType(event.target.value as typeof promoType)} aria-label="نوع الرمز" className="field-input">
+        <option value="discount">خصم عند الدفع</option><option value="trial">أيام Pro إضافية</option>
+      </select>
+      {promoType === "discount"
+        ? <input type="number" min="1" max="100" value={discount} onChange={(event) => setDiscount(Number(event.target.value))} aria-label="نسبة الخصم" className="field-input" />
+        : <input type="number" min="1" max="3650" value={trialDays} onChange={(event) => setTrialDays(Number(event.target.value))} aria-label="أيام Pro" className="field-input" />}
       <input type="date" value={expiresAt} onChange={(event) => setExpiresAt(event.target.value)} aria-label="تاريخ الانتهاء" className="field-input" />
-      <input type="number" min="1" value={usageLimit} onChange={(event) => setUsageLimit(event.target.value)} placeholder="حد الاستخدام (اختياري)" className="field-input" />
-      <input value={providerDiscountId} onChange={(event) => setProviderDiscountId(event.target.value)} placeholder="معرّف خصم مزود الدفع" className="field-input" />
+      <input type="number" min="1" value={usageLimit} onChange={(event) => setUsageLimit(event.target.value)} placeholder="الحد الأقصى للاستخدام" className="field-input" />
+      {promoType === "discount" && <input value={providerDiscountId} onChange={(event) => setProviderDiscountId(event.target.value)} placeholder="معرّف خصم مزود الدفع" className="field-input" />}
     </div>
-    <button onClick={() => void perform({ action: "create_promo", code, discountPercent: discount, expiresAt: expiresAt ? new Date(`${expiresAt}T23:59:59`).toISOString() : null, usageLimit: usageLimit ? Number(usageLimit) : null, providerDiscountId })} className="primary-button mt-3">إنشاء رمز</button>
-    <div className="mt-5 overflow-x-auto"><table className="dashboard-table"><thead><tr><th>الرمز</th><th>الخصم</th><th>الاستخدام</th><th>الانتهاء</th><th>الحالة</th><th></th></tr></thead>
-      <tbody>{promos.map((promoCode) => <tr key={promoCode.id}><td>{promoCode.code}</td><td>{promoCode.discount_percent}%</td><td>{promoCode.usage_count} / {promoCode.usage_limit ?? "∞"}</td><td>{promoCode.expires_at ? new Date(promoCode.expires_at).toLocaleDateString("ar-SA") : "—"}</td><td>{promoCode.is_active ? "نشط" : "متوقف"}</td><td><button className="secondary-button" onClick={() => void perform({ action: "toggle_promo", promoId: promoCode.id, banned: !promoCode.is_active })}>{promoCode.is_active ? "إيقاف" : "تفعيل"}</button></td></tr>)}</tbody>
+    <button onClick={() => void perform({
+      action: "create_promo",
+      code,
+      promoType,
+      ...(promoType === "discount" ? { discountPercent: discount, providerDiscountId } : { trialDays }),
+      expiresAt: expiresAt ? new Date(`${expiresAt}T23:59:59`).toISOString() : null,
+      maxUses: usageLimit ? Number(usageLimit) : null,
+    })} className="primary-button mt-3">إنشاء رمز</button>
+    <div className="mt-5 overflow-x-auto"><table className="dashboard-table"><thead><tr><th>الرمز</th><th>المكافأة</th><th>الاستخدام</th><th>الانتهاء</th><th>الحالة</th><th></th></tr></thead>
+      <tbody>{promos.map((promoCode) => <tr key={promoCode.id}><td>{promoCode.code}</td><td>{promoCode.promo_type === "trial" ? `${promoCode.trial_days} يوم Pro` : `${promoCode.discount_percent}% خصم`}</td><td>{promoCode.usage_count} / {promoCode.max_uses ?? promoCode.usage_limit ?? "∞"}</td><td>{promoCode.expires_at ? new Date(promoCode.expires_at).toLocaleDateString("ar-SA") : "—"}</td><td>{promoCode.is_active ? "نشط" : "متوقف"}</td><td><button className="secondary-button" onClick={() => void perform({ action: "toggle_promo", promoId: promoCode.id, banned: !promoCode.is_active })}>{promoCode.is_active ? "إيقاف" : "تفعيل"}</button></td></tr>)}</tbody>
     </table></div>
   </section>;
 }

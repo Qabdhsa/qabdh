@@ -10,11 +10,11 @@ export function PricingPage({ locale, pricing }: { locale: Locale; pricing: { mo
   const t = getDictionary(locale);
   const annualSavings = pricing.monthly * 12 - pricing.yearly;
   const free = locale === "ar"
-    ? ["معاينة فورية بلا حدود", `تحميل ${pricing.freeMonthlyExports} فواتير أو عروض أسعار شهرياً`, "شعار قَـبْـض أسفل المستند", "تعبئة تلقائية محدودة"]
-    : ["Unlimited preview", `${pricing.freeMonthlyExports} PDF exports/month`, "Qabdh watermark", "Limited AI smart fill"];
+    ? ["إنشاء المستند الأساسي بمساعدة التعبئة الذكية بالذكاء الاصطناعي", "معاينة فورية بلا حدود", `تحميل ${pricing.freeMonthlyExports} فواتير أو عروض أسعار شهرياً`, "شعار قَـبْـض أسفل المستند"]
+    : ["Core document creation with AI Smart Fill", "Unlimited preview", `${pricing.freeMonthlyExports} PDF exports/month`, "Qabdh watermark"];
   const pro = locale === "ar"
-    ? ["فواتير وعروض أسعار بلا حدود", "إزالة شعار قَـبْـض (هويتك بالكامل)", "تعبئة تلقائية بلا حدود", "حفظ بيانات عملائك وفواتيرك في السحابة", "حاسبة تسعير المشاريع ومتابعة صافي الأرباح", "تتبع حالة الدفع", "تخصيص ألوان وهوية فاتورتك"]
-    : ["Unlimited PDF exports", "No watermark", "Unlimited AI smart fill", "Cloud documents & clients", "Project pricing and net profit tracker", "Payment status tracking", "Custom brand colors"];
+    ? ["كل مزايا المجاني مع صادرات PDF بلا حدود", "إزالة شعار قَـبْـض وتخصيص هوية المستند", "حفظ بيانات العملاء والمستندات سحابياً", "حاسبة تسعير المشاريع ومتابعة الإيراد وصافي الربح", "تقسيم الدفعات وتتبع العربون والدفعة المتبقية", "تحويل عرض السعر إلى إيصال عربون أو فاتورة نهائية", "تذكيرات واتساب للدفعات المستحقة", "تحسين الشروط والأحكام بالذكاء الاصطناعي"]
+    : ["Everything in Free with unlimited PDF exports", "Remove Qabdh watermark and customize your branding", "Cloud-saved clients and documents", "Project pricing, collected revenue, and net profit analytics", "Split payments and track deposits and balances", "Convert quotations into deposit receipts or final invoices", "WhatsApp reminders for pending payments", "AI-powered terms enhancement"];
   return (
     <>
     <main className="mx-auto max-w-6xl px-4 py-16 sm:px-6">

@@ -353,6 +353,10 @@ export function DocumentBuilder({ locale, aiEnabled = true, freeMonthlyExports =
   }
 
   async function enhanceTerms() {
+    if (plan !== "pro") {
+      window.dispatchEvent(new CustomEvent("qabdh-open-pro"));
+      return;
+    }
     if (!data.terms.trim()) {
       setTermsError(locale === "ar" ? "أضف الشروط أولاً حتى نتمكن من تحسين صياغتها." : "Add your terms first so they can be improved.");
       return;
@@ -367,6 +371,10 @@ export function DocumentBuilder({ locale, aiEnabled = true, freeMonthlyExports =
         body: JSON.stringify({ text: data.terms, locale }),
       });
       const result = await response.json() as { suggestion?: string; error?: string };
+      if (response.status === 403) {
+        window.dispatchEvent(new CustomEvent("qabdh-open-pro"));
+        return;
+      }
       if (!response.ok || !result.suggestion) throw new Error(result.error ?? "Could not enhance terms");
       setTermsSuggestion(result.suggestion);
     } catch (error) {
@@ -611,7 +619,7 @@ export function DocumentBuilder({ locale, aiEnabled = true, freeMonthlyExports =
               <label className="field"><span>{t.terms}</span><textarea value={data.terms} onChange={(e) => updateData("terms", e.target.value)} className={`${inputClass} min-h-24`} /></label>
               <button type="button" onClick={() => void enhanceTerms()} disabled={termsLoading} className="secondary-button w-fit disabled:opacity-60">
                 {termsLoading ? <Loader2 className="animate-spin" size={16} /> : <Bot size={16} />}
-                {termsLoading ? (locale === "ar" ? "جارٍ تحسين الصياغة..." : "Improving wording...") : (locale === "ar" ? "✨ تحسين الصياغة" : "✨ Improve wording")}
+                {termsLoading ? (locale === "ar" ? "جارٍ تحسين الصياغة..." : "Improving wording...") : (locale === "ar" ? `✨ تحسين الصياغة${plan === "pro" ? "" : " · Pro"}` : `✨ Improve wording${plan === "pro" ? "" : " · Pro"}`)}
               </button>
               {termsError && <p role="alert" className="text-sm text-red-700 dark:text-red-300">{termsError}</p>}
               {termsSuggestion && (

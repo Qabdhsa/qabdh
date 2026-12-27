@@ -92,11 +92,11 @@ function PricingCard({ locale, plan, featured = false, monthlyPrice, freeLimit }
   const benefits =
     plan === "free"
       ? locale === "ar"
-        ? ["معاينة فورية بلا حدود", `تحميل ${freeLimit} فواتير أو عروض أسعار شهرياً`, "شعار قَـبْـض أسفل المستند"]
-        : ["Unlimited preview", `${freeLimit} PDF exports/month`, "Qabdh watermark"]
+        ? ["إنشاء المستند الأساسي بمساعدة التعبئة الذكية بالذكاء الاصطناعي", "معاينة فورية بلا حدود", `تحميل ${freeLimit} فواتير أو عروض أسعار شهرياً`, "شعار قَـبْـض أسفل المستند"]
+        : ["Core document creation with AI Smart Fill", "Unlimited preview", `${freeLimit} PDF exports/month`, "Qabdh watermark"]
       : locale === "ar"
-        ? ["فواتير وعروض أسعار بلا حدود", "إزالة شعار قَـبْـض (هويتك بالكامل)", "حفظ بيانات عملائك وفواتيرك في السحابة", "حاسبة تسعير المشاريع ومتابعة صافي الأرباح", "تخصيص ألوان وهوية فاتورتك"]
-        : ["Unlimited PDF exports", "No watermark", "Cloud documents & clients", "Project pricing and net profit tracker", "Custom brand colors"];
+        ? ["كل مزايا المجاني مع صادرات PDF بلا حدود", "إزالة شعار قَـبْـض وتخصيص هوية المستند", "حفظ بيانات العملاء والمستندات سحابياً", "حاسبة تسعير المشاريع ومتابعة الإيراد وصافي الربح", "تقسيم الدفعات وتتبع العربون والدفعة المتبقية", "تحويل عرض السعر إلى إيصال عربون أو فاتورة نهائية", "تذكيرات واتساب للدفعات المستحقة", "تحسين الشروط والأحكام بالذكاء الاصطناعي"]
+        : ["Everything in Free with unlimited PDF exports", "Remove Qabdh watermark and customize your branding", "Cloud-saved clients and documents", "Project pricing, collected revenue, and net profit analytics", "Split payments and track deposits and balances", "Convert quotations into deposit receipts or final invoices", "WhatsApp reminders for pending payments", "AI-powered terms enhancement"];
   return (
     <article className={`pricing-card ${featured ? "featured" : ""}`}>
       {featured && <span className="popular-badge">{locale === "ar" ? "الأكثر طلباً" : "Most popular"}</span>}

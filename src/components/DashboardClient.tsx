@@ -6,6 +6,7 @@ import { DocumentPreview } from "@/components/DocumentPreview";
 import { ProUpgradeModal } from "@/components/ProUpgradeModal";
 import { createDefaultDocument } from "@/lib/defaultDocument";
 import { exportDocumentToPdf } from "@/lib/pdf";
+import { hasActiveProSubscription } from "@/lib/subscriptions";
 import { createClient, isSupabaseConfigured } from "@/lib/supabase/client";
 import type { CurrencyCode, DocumentData, Locale, PlanTier } from "@/types/document";
 
@@ -136,35 +137,49 @@ export function DashboardClient({ locale, freeMonthlyExports = 3, proPricing = {
         return;
       }
       setSignedIn(true);
-      const [profileResult, docsResult, clientsResult, expensesResult, paymentsResult, announcementsResult] = await Promise.all([
-        supabase.from("profiles").select("business_name, logo_url, iban, plan_tier, monthly_docs_count, usage_month, subscription_end_date, last_seen_announcement_id").eq("id", auth.user.id).maybeSingle(),
+      const { data: profileData, error: profileError } = await supabase
+        .from("profiles")
+        .select("business_name, logo_url, iban, plan_tier, monthly_docs_count, usage_month, subscription_end_date, last_seen_announcement_id")
+        .eq("id", auth.user.id)
+        .maybeSingle();
+      if (profileError) console.error("Could not load dashboard profile", profileError);
+      const loadedProfile = profileData as Profile | null;
+      setProfile(loadedProfile);
+      const activePro = hasActiveProSubscription(loadedProfile);
+      const [docsResult, clientsResult, announcementsResult] = await Promise.all([
         supabase.from("documents").select("*").eq("user_id", auth.user.id).order("created_at", { ascending: false }),
         supabase.from("clients").select("*").eq("user_id", auth.user.id).order("created_at", { ascending: false }),
-        supabase.from("expenses").select("*").eq("user_id", auth.user.id).order("expense_date", { ascending: false }),
-        supabase.from("document_payments").select("*").eq("user_id", auth.user.id).order("created_at", { ascending: true }),
         supabase.from("announcements").select("id,version,title_ar,title_en,body_ar,body_en,show_modal,published_at").eq("status", "published").order("published_at", { ascending: true }),
       ]);
-      setProfile(profileResult.data as Profile | null);
       setDocuments((docsResult.data ?? []) as DocumentRow[]);
       setClients((clientsResult.data ?? []) as ClientRow[]);
-      if (expensesResult.error) {
-        console.error("Could not load project expenses", expensesResult.error);
-        setExpenseError(locale === "ar" ? "تعذر تحميل المصروفات. حدّث مخطط قاعدة البيانات ثم حاول مجدداً." : "Could not load expenses. Update the database schema and try again.");
+      if (activePro) {
+        const [expensesResult, paymentsResult] = await Promise.all([
+          supabase.from("expenses").select("*").eq("user_id", auth.user.id).order("expense_date", { ascending: false }),
+          supabase.from("document_payments").select("*").eq("user_id", auth.user.id).order("created_at", { ascending: true }),
+        ]);
+        if (expensesResult.error) {
+          console.error("Could not load project expenses", expensesResult.error);
+          setExpenseError(locale === "ar" ? "تعذر تحميل المصروفات. حدّث مخطط قاعدة البيانات ثم حاول مجدداً." : "Could not load expenses. Update the database schema and try again.");
+        } else {
+          setExpenses((expensesResult.data ?? []) as ExpenseRow[]);
+        }
+        if (paymentsResult.error) {
+          console.error("Could not load payment schedules", paymentsResult.error);
+          setWorkflowError(locale === "ar" ? "تعذر تحميل الدفعات. طبّق ترحيل قاعدة البيانات ثم أعد المحاولة." : "Could not load payment schedules. Apply the database migration and try again.");
+        } else {
+          setPayments((paymentsResult.data ?? []) as PaymentRow[]);
+        }
       } else {
-        setExpenses((expensesResult.data ?? []) as ExpenseRow[]);
-      }
-      if (paymentsResult.error) {
-        console.error("Could not load payment schedules", paymentsResult.error);
-        setWorkflowError(locale === "ar" ? "تعذر تحميل الدفعات. طبّق ترحيل قاعدة البيانات ثم أعد المحاولة." : "Could not load payment schedules. Apply the database migration and try again.");
-      } else {
-        setPayments((paymentsResult.data ?? []) as PaymentRow[]);
+        setExpenses([]);
+        setPayments([]);
       }
       if (announcementsResult.error) {
         console.error("Could not load announcements", announcementsResult.error);
       } else {
         const loadedAnnouncements = (announcementsResult.data ?? []) as Announcement[];
         setAnnouncements(loadedAnnouncements);
-        const lastSeen = profileResult.data?.last_seen_announcement_id ?? null;
+        const lastSeen = loadedProfile?.last_seen_announcement_id ?? null;
         const lastSeenIndex = loadedAnnouncements.findIndex((announcement) => announcement.id === lastSeen);
         const unread = lastSeenIndex >= 0
           ? loadedAnnouncements.slice(lastSeenIndex + 1)
@@ -201,6 +216,10 @@ export function DashboardClient({ locale, freeMonthlyExports = 3, proPricing = {
   }
 
   async function createPaymentSchedule(documentId: string) {
+    if (!hasPro) {
+      window.dispatchEvent(new CustomEvent("qabdh-open-pro"));
+      return;
+    }
     const supabase = createClient();
     if (!supabase) return;
     setWorkflowError("");
@@ -219,6 +238,10 @@ export function DashboardClient({ locale, freeMonthlyExports = 3, proPricing = {
   }
 
   async function togglePayment(payment: PaymentRow) {
+    if (!hasPro) {
+      window.dispatchEvent(new CustomEvent("qabdh-open-pro"));
+      return;
+    }
     const supabase = createClient();
     if (!supabase) return;
     setWorkflowError("");
@@ -243,6 +266,10 @@ export function DashboardClient({ locale, freeMonthlyExports = 3, proPricing = {
   }
 
   async function convertDocument(documentId: string, conversionType: "deposit_receipt" | "final_invoice") {
+    if (!hasPro) {
+      window.dispatchEvent(new CustomEvent("qabdh-open-pro"));
+      return;
+    }
     setWorkflowError("");
     const actionKey = `convert:${documentId}:${conversionType}`;
     setBusyAction(actionKey);
@@ -252,7 +279,11 @@ export function DashboardClient({ locale, freeMonthlyExports = 3, proPricing = {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ documentId, conversionType, locale }),
       });
-      const result = await response.json() as { documentId?: string; error?: string };
+      const result = await response.json() as { documentId?: string; error?: string; code?: string };
+      if (response.status === 403 && result.code === "pro_required") {
+        window.dispatchEvent(new CustomEvent("qabdh-open-pro"));
+        return;
+      }
       if (!response.ok || !result.documentId) throw new Error(result.error ?? "Could not convert document");
       const supabase = createClient();
       if (!supabase) throw new Error("Supabase is not configured");
@@ -270,6 +301,10 @@ export function DashboardClient({ locale, freeMonthlyExports = 3, proPricing = {
   }
 
   function openPaymentReminder(payment: PaymentRow) {
+    if (!hasPro) {
+      window.dispatchEvent(new CustomEvent("qabdh-open-pro"));
+      return;
+    }
     const document = documents.find((row) => row.id === payment.document_id);
     if (!document) return;
     const clientName = document.client_data.name ?? "";
@@ -459,6 +494,10 @@ export function DashboardClient({ locale, freeMonthlyExports = 3, proPricing = {
   }
 
   function createQuotation() {
+    if (!hasPro) {
+      window.dispatchEvent(new CustomEvent("qabdh-open-pro"));
+      return;
+    }
     const base = createDefaultDocument(locale);
     const amount = Number(quotePrice.toFixed(2));
     const quotation: DocumentData = {
@@ -532,11 +571,10 @@ export function DashboardClient({ locale, freeMonthlyExports = 3, proPricing = {
     .filter((currency) => (collectedAmounts.get(currency) ?? 0) > 0)
     .map((currency) => `${(collectedAmounts.get(currency) ?? 0).toLocaleString(ar ? "ar-SA" : "en-US", { maximumFractionDigits: 2 })} ${currency}`)
     .join(" · ") || `0.00 ${currencyCodes.includes("SAR") ? "SAR" : ""}`;
-  const hasPro = profile?.plan_tier === "pro" &&
-    (!profile.subscription_end_date || new Date(profile.subscription_end_date).getTime() > now);
+  const hasPro = now > 0 && hasActiveProSubscription(profile, now);
   const cards = [
     { label: ar ? "إجمالي عروض الأسعار" : "Total quoted", value: `${totalQuoted.toFixed(2)} SAR`, icon: CircleDollarSign },
-    { label: ar ? "إجمالي المبالغ المحصّلة" : "Collected revenue", value: collectedSummary, icon: FileText },
+    ...(hasPro ? [{ label: ar ? "إجمالي المبالغ المحصّلة" : "Collected revenue", value: collectedSummary, icon: FileText }] : []),
     { label: ar ? "المبالغ المعلقة" : "Pending amounts", value: `${pending.toFixed(2)} SAR`, icon: Clock3 },
     { label: ar ? "العملاء المحفوظون" : "Saved clients", value: String(clients.length), icon: Users },
   ];
@@ -599,20 +637,26 @@ export function DashboardClient({ locale, freeMonthlyExports = 3, proPricing = {
           <div className="mt-8 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">{cards.map(({ label, value, icon: Icon }) => <article key={label} className="dashboard-card"><Icon className="text-emerald-600" size={22} /><p>{label}</p><strong>{value}</strong></article>)}</div>
           <section className="dashboard-section">
             <h2>{ar ? "حاسبة تسعير المشاريع" : "Project pricing calculator"}</h2>
-            <p className="mb-4 text-sm text-slate-600 dark:text-slate-300">{ar ? "أدخل التكاليف وهامش الربح المطلوب؛ تفاصيل التكلفة تبقى لك ولا تظهر في عرض السعر." : "Enter your costs and target margin. Cost details stay private and are not shown in the quote."}</p>
-            <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
-              <label className="field"><span>{ar ? "الخامات" : "Materials"}</span><input type="number" min="0" value={materialCost} onChange={(event) => setMaterialCost(Math.max(0, Number(event.target.value)))} className="field-input" /></label>
-              <label className="field"><span>{ar ? "البرامج" : "Software"}</span><input type="number" min="0" value={softwareCost} onChange={(event) => setSoftwareCost(Math.max(0, Number(event.target.value)))} className="field-input" /></label>
-              <label className="field"><span>{ar ? "الإعلانات" : "Advertising"}</span><input type="number" min="0" value={advertisingCost} onChange={(event) => setAdvertisingCost(Math.max(0, Number(event.target.value)))} className="field-input" /></label>
-              <label className="field"><span>{ar ? "ساعات العمل" : "Labor hours"}</span><input type="number" min="0" value={laborHours} onChange={(event) => setLaborHours(Math.max(0, Number(event.target.value)))} className="field-input" /></label>
-              <label className="field"><span>{ar ? "سعر الساعة" : "Hourly rate"}</span><input type="number" min="0" value={hourlyRate} onChange={(event) => setHourlyRate(Math.max(0, Number(event.target.value)))} className="field-input" /></label>
-              <label className="field"><span>{ar ? "هامش الربح (%)" : "Profit margin (%)"}</span><input type="number" min="0" max="99.9" step="0.1" value={profitMargin} onChange={(event) => setProfitMargin(Math.min(99.9, Math.max(0, Number(event.target.value))))} className="field-input" /></label>
-              <label className="field"><span>{ar ? "العملة" : "Currency"}</span><select value={quoteCurrency} onChange={(event) => setQuoteCurrency(event.target.value as CurrencyCode)} className="field-input">{currencyCodes.map((currency) => <option key={currency}>{currency}</option>)}</select></label>
-            </div>
-            <div className="mt-5 flex flex-wrap items-center justify-between gap-3 rounded-2xl bg-emerald-50 p-4 dark:bg-emerald-950">
-              <div><p className="text-sm font-bold text-emerald-950 dark:text-emerald-100">{ar ? "السعر المقترح للعميل" : "Recommended client quote"}</p><strong className="mt-1 block text-2xl text-emerald-800 dark:text-emerald-200">{quotePrice.toLocaleString(ar ? "ar-SA" : "en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} {quoteCurrency}</strong></div>
-              <button onClick={createQuotation} disabled={projectCost <= 0 || profitMargin >= 100} className="primary-button">{ar ? "إنشاء عرض سعر بهذا المبلغ" : "Create quotation at this price"}</button>
-            </div>
+            {hasPro ? <>
+              <p className="mb-4 text-sm text-slate-600 dark:text-slate-300">{ar ? "أدخل التكاليف وهامش الربح المطلوب؛ تفاصيل التكلفة تبقى لك ولا تظهر في عرض السعر." : "Enter your costs and target margin. Cost details stay private and are not shown in the quote."}</p>
+              <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
+                <label className="field"><span>{ar ? "الخامات" : "Materials"}</span><input type="number" min="0" value={materialCost} onChange={(event) => setMaterialCost(Math.max(0, Number(event.target.value)))} className="field-input" /></label>
+                <label className="field"><span>{ar ? "البرامج" : "Software"}</span><input type="number" min="0" value={softwareCost} onChange={(event) => setSoftwareCost(Math.max(0, Number(event.target.value)))} className="field-input" /></label>
+                <label className="field"><span>{ar ? "الإعلانات" : "Advertising"}</span><input type="number" min="0" value={advertisingCost} onChange={(event) => setAdvertisingCost(Math.max(0, Number(event.target.value)))} className="field-input" /></label>
+                <label className="field"><span>{ar ? "ساعات العمل" : "Labor hours"}</span><input type="number" min="0" value={laborHours} onChange={(event) => setLaborHours(Math.max(0, Number(event.target.value)))} className="field-input" /></label>
+                <label className="field"><span>{ar ? "سعر الساعة" : "Hourly rate"}</span><input type="number" min="0" value={hourlyRate} onChange={(event) => setHourlyRate(Math.max(0, Number(event.target.value)))} className="field-input" /></label>
+                <label className="field"><span>{ar ? "هامش الربح (%)" : "Profit margin (%)"}</span><input type="number" min="0" max="99.9" step="0.1" value={profitMargin} onChange={(event) => setProfitMargin(Math.min(99.9, Math.max(0, Number(event.target.value))))} className="field-input" /></label>
+                <label className="field"><span>{ar ? "العملة" : "Currency"}</span><select value={quoteCurrency} onChange={(event) => setQuoteCurrency(event.target.value as CurrencyCode)} className="field-input">{currencyCodes.map((currency) => <option key={currency}>{currency}</option>)}</select></label>
+              </div>
+              <div className="mt-5 flex flex-wrap items-center justify-between gap-3 rounded-2xl bg-emerald-50 p-4 dark:bg-emerald-950">
+                <div><p className="text-sm font-bold text-emerald-950 dark:text-emerald-100">{ar ? "السعر المقترح للعميل" : "Recommended client quote"}</p><strong className="mt-1 block text-2xl text-emerald-800 dark:text-emerald-200">{quotePrice.toLocaleString(ar ? "ar-SA" : "en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} {quoteCurrency}</strong></div>
+                <button onClick={createQuotation} disabled={projectCost <= 0 || profitMargin >= 100} className="primary-button">{ar ? "إنشاء عرض سعر بهذا المبلغ" : "Create quotation at this price"}</button>
+              </div>
+            </> : <div className="mt-4 rounded-2xl border border-dashed border-slate-300 bg-slate-50 p-6 text-center dark:border-slate-600 dark:bg-slate-800">
+              <p className="font-bold">{ar ? "حاسبة التسعير من مزايا Pro" : "Project pricing is a Pro feature"}</p>
+              <p className="mt-2 text-sm text-slate-600 dark:text-slate-300">{ar ? "احسب تكاليفك وهامش الربح، ثم أنشئ عرض السعر مباشرة." : "Calculate costs and profit margin, then create a quotation directly."}</p>
+              <button onClick={() => window.dispatchEvent(new CustomEvent("qabdh-open-pro"))} className="primary-button mt-4">{ar ? "استكشف Pro" : "Explore Pro"}</button>
+            </div>}
           </section>
           <section className="dashboard-section">
             <div className="flex flex-wrap items-start justify-between gap-3">
@@ -657,9 +701,9 @@ export function DashboardClient({ locale, freeMonthlyExports = 3, proPricing = {
                       <button onClick={() => duplicate(row.id)}>{ar ? "نسخ" : "Duplicate"}</button>
                       <button onClick={() => downloadDocument(row)} aria-label={ar ? "تحميل PDF" : "Download PDF"}><Download size={15} /></button>
                       {row.status !== "paid" && schedule.length === 0 && !row.source_document_id && <button onClick={() => void markPaid(row.id)}>{ar ? "مدفوعة" : "Mark paid"}</button>}
-                      {canConvert && row.status !== "paid" && schedule.length === 0 && <button disabled={Boolean(busyAction)} onClick={() => void createPaymentSchedule(row.id)} className="secondary-button disabled:opacity-50">{busyAction === `schedule:${row.id}` ? (ar ? "جارٍ التقسيم..." : "Splitting...") : (ar ? "تقسيم 50/50" : "Split 50/50")}</button>}
-                      {canConvert && hasDepositPaid && !hasReceipt && <button disabled={Boolean(busyAction)} onClick={() => void convertDocument(row.id, "deposit_receipt")} className="secondary-button disabled:opacity-50">{ar ? "إنشاء إيصال عربون" : "Create deposit receipt"}</button>}
-                      {canConvert && row.doc_type === "quotation" && !hasFinalInvoice && <button disabled={Boolean(busyAction)} onClick={() => void convertDocument(row.id, "final_invoice")} className="secondary-button disabled:opacity-50">{ar ? "إنشاء فاتورة نهائية" : "Create final invoice"}</button>}
+                      {hasPro && canConvert && row.status !== "paid" && schedule.length === 0 && <button disabled={Boolean(busyAction)} onClick={() => void createPaymentSchedule(row.id)} className="secondary-button disabled:opacity-50">{busyAction === `schedule:${row.id}` ? (ar ? "جارٍ التقسيم..." : "Splitting...") : (ar ? "تقسيم 50/50" : "Split 50/50")}</button>}
+                      {hasPro && canConvert && hasDepositPaid && !hasReceipt && <button disabled={Boolean(busyAction)} onClick={() => void convertDocument(row.id, "deposit_receipt")} className="secondary-button disabled:opacity-50">{ar ? "إنشاء إيصال عربون" : "Create deposit receipt"}</button>}
+                      {hasPro && canConvert && row.doc_type === "quotation" && !hasFinalInvoice && <button disabled={Boolean(busyAction)} onClick={() => void convertDocument(row.id, "final_invoice")} className="secondary-button disabled:opacity-50">{ar ? "إنشاء فاتورة نهائية" : "Create final invoice"}</button>}
                     </div></td>
                   </tr>;
                 })}
@@ -668,7 +712,11 @@ export function DashboardClient({ locale, freeMonthlyExports = 3, proPricing = {
           </section>
           <section className="dashboard-section">
             <h2>{ar ? "الدفعات" : "Payments"}</h2>
-            {payments.length === 0 ? <p className="text-sm text-slate-500">{ar ? "قسّم دفعات عرض سعر أو فاتورة لبدء تتبع العربون والمبلغ المتبقي." : "Split a quotation or invoice to track the deposit and remaining payment."}</p> : (
+            {!hasPro ? <div className="rounded-2xl border border-dashed border-slate-300 bg-slate-50 p-6 text-center dark:border-slate-600 dark:bg-slate-800">
+              <p className="font-bold">{ar ? "تقسيم الدفعات وتتبعها من مزايا Pro" : "Payment schedules are a Pro feature"}</p>
+              <p className="mt-2 text-sm text-slate-600 dark:text-slate-300">{ar ? "تابع العربون والدفعة المتبقية، وحدّث حالة الدفع، وأنشئ الإيصالات والفواتير المرتبطة." : "Track deposits and balances, update payment status, and create linked receipts and invoices."}</p>
+              <button onClick={() => window.dispatchEvent(new CustomEvent("qabdh-open-pro"))} className="primary-button mt-4">{ar ? "استكشف Pro" : "Explore Pro"}</button>
+            </div> : payments.length === 0 ? <p className="text-sm text-slate-500">{ar ? "قسّم دفعات عرض سعر أو فاتورة لبدء تتبع العربون والمبلغ المتبقي." : "Split a quotation or invoice to track the deposit and remaining payment."}</p> : (
               <div className="overflow-x-auto"><table className="dashboard-table"><thead><tr><th>{ar ? "المستند" : "Document"}</th><th>{ar ? "الدفعة" : "Installment"}</th><th>{ar ? "المبلغ" : "Amount"}</th><th>{ar ? "الحالة" : "Status"}</th><th>{ar ? "الإجراء" : "Action"}</th></tr></thead><tbody>
                 {payments.map((payment) => {
                   const document = documents.find((row) => row.id === payment.document_id);

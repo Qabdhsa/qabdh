@@ -388,6 +388,11 @@ to authenticated
 using (
   (select auth.uid()) = user_id
   and exists (
+    select 1 from public.profiles
+    where id = (select auth.uid()) and plan_tier = 'pro'
+      and (subscription_end_date is null or subscription_end_date > now())
+  )
+  and exists (
     select 1 from public.documents
     where id = document_id and user_id = (select auth.uid())
   )
@@ -400,12 +405,22 @@ to authenticated
 using (
   (select auth.uid()) = user_id
   and exists (
+    select 1 from public.profiles
+    where id = (select auth.uid()) and plan_tier = 'pro'
+      and (subscription_end_date is null or subscription_end_date > now())
+  )
+  and exists (
     select 1 from public.documents
     where id = document_id and user_id = (select auth.uid())
   )
 )
 with check (
   (select auth.uid()) = user_id
+  and exists (
+    select 1 from public.profiles
+    where id = (select auth.uid()) and plan_tier = 'pro'
+      and (subscription_end_date is null or subscription_end_date > now())
+  )
   and exists (
     select 1 from public.documents
     where id = document_id and user_id = (select auth.uid())
@@ -443,6 +458,15 @@ declare
   document_row public.documents%rowtype;
   deposit_amount numeric(14,2);
 begin
+  if not exists (
+    select 1 from public.profiles
+    where id = auth.uid()
+      and plan_tier = 'pro'
+      and (subscription_end_date is null or subscription_end_date > now())
+  ) then
+    raise exception 'An active Pro subscription is required';
+  end if;
+
   select * into document_row
   from public.documents
   where id = p_document_id and user_id = auth.uid()

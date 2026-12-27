@@ -1,4 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
+import { createServerSupabase } from "@/lib/supabase/server";
+import { hasActiveProSubscription } from "@/lib/subscriptions";
 import type { Locale } from "@/types/document";
 
 export async function POST(request: NextRequest) {
@@ -19,6 +21,23 @@ export async function POST(request: NextRequest) {
     (body.locale !== "ar" && body.locale !== "en")
   ) {
     return NextResponse.json({ error: "Enter text up to 4000 characters and a supported language" }, { status: 400 });
+  }
+
+  const supabase = await createServerSupabase();
+  if (!supabase) return NextResponse.json({ error: "Supabase is not configured" }, { status: 503 });
+  const { data: auth, error: authError } = await supabase.auth.getUser();
+  if (authError || !auth.user) return NextResponse.json({ error: "Sign in to use AI terms enhancement" }, { status: 401 });
+  const { data: profile, error: profileError } = await supabase
+    .from("profiles")
+    .select("plan_tier,subscription_end_date")
+    .eq("id", auth.user.id)
+    .maybeSingle();
+  if (profileError) {
+    console.error("Could not verify AI terms subscription", profileError);
+    return NextResponse.json({ error: "Could not verify your subscription" }, { status: 500 });
+  }
+  if (!hasActiveProSubscription(profile)) {
+    return NextResponse.json({ error: "AI terms enhancement requires an active Pro subscription", code: "pro_required" }, { status: 403 });
   }
 
   const apiKey = process.env.GEMINI_API_KEY;

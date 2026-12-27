@@ -73,8 +73,8 @@ export function ProUpgradeModal({ locale, pricing }: { locale: Locale; pricing: 
 
   if (!open) return null;
   const features = ar
-    ? ["فواتير وعروض أسعار بلا حدود", "إزالة شعار قَـبْـض بالكامل", "حفظ بيانات عملائك وفواتيرك", "حاسبة تسعير المشاريع وصافي الأرباح", "تخصيص هوية فاتورتك"]
-    : ["Unlimited invoices and quotations", "Remove Qabdh watermark", "Cloud documents and clients", "Project pricing and net profit calculator", "Custom document identity"];
+    ? ["صادرات PDF بلا حدود مع إزالة شعار قَـبْـض", "تخصيص هوية المستند وحفظ بيانات العملاء سحابياً", "حاسبة تسعير المشاريع والإيراد وصافي الربح", "تقسيم الدفعات وتتبعها وتحويل المستندات", "تذكيرات واتساب للدفعات المستحقة", "تحسين الشروط والأحكام بالذكاء الاصطناعي"]
+    : ["Unlimited PDF exports with no Qabdh watermark", "Custom branding and cloud-saved clients", "Project pricing, revenue, and net profit analytics", "Split and track payments, then convert documents", "WhatsApp reminders for pending payments", "AI-powered terms enhancement"];
   return (
     <div className="fixed inset-0 z-[60] grid place-items-center bg-slate-950/70 p-4" role="dialog" aria-modal="true">
       <div className="w-full max-w-lg rounded-3xl border border-white/10 bg-white p-6 shadow-2xl dark:bg-slate-950">

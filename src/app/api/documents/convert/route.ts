@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createServerSupabase } from "@/lib/supabase/server";
+import { hasActiveProSubscription } from "@/lib/subscriptions";
 import { createDefaultDocument } from "@/lib/defaultDocument";
 import type { DocumentData, Locale } from "@/types/document";
 
@@ -38,6 +39,18 @@ export async function POST(request: NextRequest) {
   if (!supabase) return NextResponse.json({ error: "Supabase is not configured" }, { status: 503 });
   const { data: auth, error: authError } = await supabase.auth.getUser();
   if (authError || !auth.user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  const { data: profile, error: profileError } = await supabase
+    .from("profiles")
+    .select("plan_tier,subscription_end_date,business_name,logo_url,iban")
+    .eq("id", auth.user.id)
+    .maybeSingle();
+  if (profileError) {
+    console.error("Could not verify document conversion subscription", profileError);
+    return NextResponse.json({ error: "Could not verify your subscription" }, { status: 500 });
+  }
+  if (!hasActiveProSubscription(profile)) {
+    return NextResponse.json({ error: "Document conversion requires an active Pro subscription", code: "pro_required" }, { status: 403 });
+  }
 
   const conversionType = body.conversionType as ConversionType;
   const { data: existing, error: existingError } = await supabase
@@ -113,15 +126,6 @@ export async function POST(request: NextRequest) {
   const base = createDefaultDocument(locale);
   const storedData = isRecord(source.document_data) ? source.document_data as Partial<DocumentData> : {};
   const storedSender: Record<string, unknown> = isRecord(storedData.sender) ? storedData.sender : {};
-  const { data: profile, error: profileError } = await supabase
-    .from("profiles")
-    .select("business_name,logo_url,iban")
-    .eq("id", auth.user.id)
-    .maybeSingle();
-  if (profileError) {
-    console.error("Could not load sender details for converted document", profileError);
-    return NextResponse.json({ error: "Could not load sender details" }, { status: 500 });
-  }
   const storedClient = isRecord(source.client_data) ? source.client_data : {};
   const sourceItems: unknown[] = Array.isArray(source.items) ? source.items : [];
   const items = sourceItems

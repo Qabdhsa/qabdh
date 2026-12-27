@@ -1402,10 +1402,10 @@ insert into public.announcements
 values
   (
     'v2.1',
-    'قَـبْـض يكبر مع نشاطك',
-    'Qabdh grows with your business',
-    'مسودة للمراجعة: رصيد مكافآت وإحالات، استبدال آمن لرصيد Pro، أكواد أيام تجريبية، ومستشار أعمال ذكي للمشتركين.',
-    'Review draft: rewards credit and referrals, secure Pro credit redemption, trial-day promo codes, and an AI business advisor for Pro members.',
+    'إدارة مشروعك من التسعير إلى التحصيل',
+    'Manage your project from pricing to payment',
+    'تساعدك أدوات Pro على إدارة المشروع من التسعير حتى التحصيل: احصل على تقديرات للأسعار والتكاليف بمساعدة الذكاء الاصطناعي، وقسّم مستحقاتك إلى عربون ودفعة متبقية وتابع حالتها. حوّل عرض السعر إلى إيصال عربون أو فاتورة نهائية، وجهّز تذكيراً مهذباً عبر واتساب، وحسّن صياغة الشروط. كما يقدّم مستشار الأعمال توصيات عملية استناداً إلى ملخص نشاطك.',
+    'Pro helps you manage projects from pricing through payment. Get AI-assisted price and cost estimates, split invoices into a deposit and a final payment, and track their status. Convert quotations into deposit receipts or final invoices, prepare polite WhatsApp reminders, and refine your terms. The business advisor provides practical recommendations based on your activity summary.',
     'draft',
     false,
     null

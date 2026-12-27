@@ -57,6 +57,11 @@ function isPositiveAmount(value: unknown): boolean {
   return Number.isFinite(amount) && amount > 0;
 }
 
+function isZeroAmount(value: unknown): boolean {
+  const amount = typeof value === "number" || typeof value === "string" ? Number(value) : NaN;
+  return Number.isFinite(amount) && amount === 0;
+}
+
 export async function POST(request: NextRequest) {
   const contentLength = Number(request.headers.get("content-length") ?? 0);
   if (contentLength > 1024 * 1024) return NextResponse.json({ error: "Webhook payload is too large" }, { status: 413 });
@@ -100,6 +105,16 @@ export async function POST(request: NextRequest) {
     status === "paid" &&
     isPositiveAmount(data.total_amount);
   const confirmedPaidEvent = isQabdhPlan && (paddlePaidEvent || polarPaidEvent);
+  const paddleZeroWalletCheckout = provider === "paddle" &&
+    eventType === "transaction.completed" &&
+    status === "completed" &&
+    isZeroAmount(data.details?.totals?.total);
+  const polarZeroWalletCheckout = provider === "polar" &&
+    eventType === "order.paid" &&
+    data.paid === true &&
+    status === "paid" &&
+    isZeroAmount(data.total_amount);
+  const zeroWalletCheckoutEvent = paddleZeroWalletCheckout || polarZeroWalletCheckout;
   const supportedAccessEvent = isQabdhPlan && (
     eventType.includes("subscription") ||
     eventType.includes("checkout") ||
@@ -197,6 +212,24 @@ export async function POST(request: NextRequest) {
     } else {
       console.error("Confirmed payment webhook had no stable payment reference");
       return NextResponse.json({ error: "Payment reference is missing" }, { status: 400 });
+    }
+  }
+
+  const walletReservationId = metadataString(data, "wallet_credit_reservation_id");
+  if ((confirmedPaidEvent || zeroWalletCheckoutEvent) && walletReservationId && isUuid(walletReservationId)) {
+    const stablePaymentId = data.id ?? event.event_id;
+    if (!stablePaymentId) {
+      console.error("Wallet checkout payment had no stable payment reference");
+      return NextResponse.json({ error: "Payment reference is missing" }, { status: 400 });
+    }
+    const { error: walletError } = await admin.rpc("settle_wallet_credit_checkout", {
+      p_user_id: profile.id,
+      p_reservation_id: walletReservationId,
+      p_payment_reference: `wallet:${provider ?? "payment"}:${stablePaymentId}`,
+    });
+    if (walletError) {
+      console.error("Could not settle wallet credit checkout", walletError.message);
+      return NextResponse.json({ error: "Wallet checkout settlement failed" }, { status: 500 });
     }
   }
   return NextResponse.json({ received: true });

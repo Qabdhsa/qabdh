@@ -85,7 +85,7 @@ interface ExpenseRow {
 interface WalletTransactionRow {
   id: string;
   amount: number | string;
-  type: "referral_reward" | "admin_credit" | "subscription_redemption";
+  type: "referral_reward" | "admin_credit" | "subscription_redemption" | "subscription_discount";
   description: string;
   created_at: string;
 }
@@ -738,6 +738,8 @@ export function DashboardClient({ locale, freeMonthlyExports = 3, proPricing = {
         typeof result.subscriptionEndDate !== "string") {
         const message = result.error === "insufficient_balance"
           ? (locale === "ar" ? "رصيد المكافآت أقل من سعر الاشتراك الشهري." : "Your rewards balance is below the monthly Pro price.")
+          : result.error === "wallet_credit_reserved"
+            ? (locale === "ar" ? "رصيدك محجوز مؤقتاً لإتمام عملية دفع جارية." : "Your credit is temporarily reserved for a pending checkout.")
           : result.error === "lifetime_pro_active"
             ? (locale === "ar" ? "لديك اشتراك Pro مدى الحياة بالفعل." : "Your account already has lifetime Pro.")
             : (locale === "ar" ? "تعذر استبدال الرصيد. حاول مرة أخرى." : "Could not redeem rewards. Please try again.");
@@ -921,7 +923,7 @@ export function DashboardClient({ locale, freeMonthlyExports = 3, proPricing = {
             </form>
             <div className="mt-6 overflow-x-auto"><h3 className="mb-2 font-bold">{ar ? "سجل الرصيد" : "Credit history"}</h3>
               {walletTransactions.length === 0 ? <p className="text-sm text-slate-500">{ar ? "لا توجد معاملات بعد." : "No wallet transactions yet."}</p> : <table className="dashboard-table"><thead><tr><th>{ar ? "النوع" : "Type"}</th><th>{ar ? "التفاصيل" : "Details"}</th><th>{ar ? "المبلغ" : "Amount"}</th><th>{ar ? "التاريخ" : "Date"}</th></tr></thead><tbody>
-                {walletTransactions.map((transaction) => <tr key={transaction.id}><td>{transaction.type === "referral_reward" ? (ar ? "مكافأة إحالة" : "Referral reward") : transaction.type === "subscription_redemption" ? (ar ? "استبدال Pro" : "Pro redemption") : (ar ? "تعديل إداري" : "Admin adjustment")}</td><td>{transaction.description}</td><td className={Number(transaction.amount) > 0 ? "text-emerald-700" : "text-slate-700"}>{Number(transaction.amount) > 0 ? "+" : ""}{Number(transaction.amount).toFixed(2)} SAR</td><td>{new Date(transaction.created_at).toLocaleDateString(ar ? "ar-SA" : "en-US")}</td></tr>)}
+                {walletTransactions.map((transaction) => <tr key={transaction.id}><td>{transaction.type === "referral_reward" ? (ar ? "مكافأة إحالة" : "Referral reward") : transaction.type === "subscription_redemption" ? (ar ? "استبدال Pro" : "Pro redemption") : transaction.type === "subscription_discount" ? (ar ? "خصم اشتراك Pro" : "Pro checkout discount") : (ar ? "تعديل إداري" : "Admin adjustment")}</td><td>{transaction.description}</td><td className={Number(transaction.amount) > 0 ? "text-emerald-700" : "text-slate-700"}>{Number(transaction.amount) > 0 ? "+" : ""}{Number(transaction.amount).toFixed(2)} SAR</td><td>{new Date(transaction.created_at).toLocaleDateString(ar ? "ar-SA" : "en-US")}</td></tr>)}
               </tbody></table>}
             </div>
           </section>
@@ -1094,7 +1096,7 @@ export function DashboardClient({ locale, freeMonthlyExports = 3, proPricing = {
               <button onClick={() => void dismissAnnouncement(announcementModal)} className="primary-button mt-6 w-full justify-center">{ar ? "رائع، فهمت" : "Got it"}</button>
             </article>
           </div>}
-          <ProUpgradeModal locale={locale} pricing={proPricing} />
+          <ProUpgradeModal locale={locale} pricing={proPricing} walletBalance={Number(profile?.wallet_balance ?? 0)} />
         </>
       )}
     </main>

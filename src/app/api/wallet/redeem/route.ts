@@ -33,6 +33,8 @@ export async function POST(request: NextRequest) {
   if (error) {
     const message = error.message.includes("Insufficient wallet balance")
       ? "insufficient_balance"
+      : error.message.includes("reserved for a pending checkout")
+        ? "wallet_credit_reserved"
       : error.message.includes("Lifetime Pro")
         ? "lifetime_pro_active"
         : "wallet_redemption_failed";

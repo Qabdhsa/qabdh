@@ -10,6 +10,8 @@ import {
   type AdminTemplate,
   type AuditLog,
   type PromoCode,
+  type AdminAnnouncement,
+  type AdminFeedback,
 } from "@/components/AdminClient";
 import { createServerSupabase } from "@/lib/supabase/server";
 
@@ -48,6 +50,8 @@ export default async function AdminPage() {
   let auditLogs: AuditLog[] = [];
   let settings: AdminSetting[] = [];
   let promoCodes: PromoCode[] = [];
+  let feedbacks: AdminFeedback[] = [];
+  let announcements: AdminAnnouncement[] = [];
   let setupWarning = "";
 
   if (role === "owner" || role === "support") {
@@ -114,6 +118,33 @@ export default async function AdminPage() {
     auditLogs = (auditResult.data ?? []) as AuditLog[];
   }
 
+  if (role === "owner" || role === "support") {
+    const feedbackResult = await admin
+      .from("feedbacks")
+      .select("id,user_email,category,message,status,created_at")
+      .order("created_at", { ascending: false })
+      .limit(200);
+    if (feedbackResult.error) {
+      console.error("Failed to load user feedback", feedbackResult.error);
+      setupWarning = "طبّق تحديث supabase/schema.sql لتفعيل صندوق الملاحظات.";
+    } else {
+      feedbacks = (feedbackResult.data ?? []) as AdminFeedback[];
+    }
+  }
+
+  if (role === "owner") {
+    const announcementsResult = await admin
+      .from("announcements")
+      .select("id,version,title_ar,title_en,body_ar,body_en,status,show_modal,published_at,created_at")
+      .order("created_at", { ascending: false });
+    if (announcementsResult.error) {
+      console.error("Failed to load announcements", announcementsResult.error);
+      setupWarning = "طبّق تحديث supabase/schema.sql لتفعيل سجل ما الجديد.";
+    } else {
+      announcements = (announcementsResult.data ?? []) as AdminAnnouncement[];
+    }
+  }
+
   return (
     <AdminClient
       role={role}
@@ -124,6 +155,8 @@ export default async function AdminPage() {
       auditLogs={auditLogs}
       settings={settings}
       promoCodes={promoCodes}
+      feedbacks={feedbacks}
+      announcements={announcements}
       setupWarning={setupWarning}
     />
   );

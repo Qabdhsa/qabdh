@@ -10,10 +10,11 @@ interface Props {
   locale: Locale;
   plan?: "free" | "pro";
   id?: string;
+  previewWatermark?: boolean;
 }
 
 export const DocumentPreview = forwardRef<HTMLDivElement, Props>(function DocumentPreview(
-  { data, locale, plan = "free", id = "document-preview" },
+  { data, locale, plan = "free", id = "document-preview", previewWatermark = false },
   ref,
 ) {
   const t = getDictionary(locale);
@@ -52,6 +53,7 @@ export const DocumentPreview = forwardRef<HTMLDivElement, Props>(function Docume
         <div className="preview-title">
           <p>{typeLabel}</p>
           <strong>{data.number}</strong>
+          {data.sourceDocumentNumber && <small>{locale === "ar" ? `مرتبط بالمستند ${data.sourceDocumentNumber}` : `Linked to ${data.sourceDocumentNumber}`}</small>}
         </div>
       </header>
 
@@ -125,16 +127,28 @@ export const DocumentPreview = forwardRef<HTMLDivElement, Props>(function Docume
           {data.vatEnabled && (
             <div><span>{t.vat} ({data.vatRate}%)</span><strong>{formatMoney(totals.vatAmount, data.currency, locale)}</strong></div>
           )}
+          {data.paymentAmount !== undefined && (
+            <>
+              <div><span>{locale === "ar" ? "إجمالي المستند الأصلي" : "Original document total"}</span><strong>{formatMoney(totals.total, data.currency, locale)}</strong></div>
+              {data.amountDue !== undefined && <div><span>{locale === "ar" ? "المتبقي" : "Remaining balance"}</span><strong>{formatMoney(data.amountDue, data.currency, locale)}</strong></div>}
+            </>
+          )}
+          {data.paymentAmount === undefined && data.amountPaid !== undefined && data.amountPaid > 0 && (
+            <div><span>{locale === "ar" ? "دفعات مسجلة" : "Payments recorded"}</span><strong>-{formatMoney(data.amountPaid, data.currency, locale)}</strong></div>
+          )}
           <div className="grand-total">
-            <span>{t.total}</span>
-            <strong>{formatMoney(totals.total, data.currency, locale)}</strong>
+            <span>{data.paymentAmount !== undefined ? (locale === "ar" ? "المبلغ المستلم" : "Amount received") : t.total}</span>
+            <strong>{formatMoney(data.paymentAmount ?? totals.total, data.currency, locale)}</strong>
           </div>
+          {data.paymentAmount === undefined && data.amountDue !== undefined && (
+            <div className="grand-total"><span>{locale === "ar" ? "المتبقي بعد الدفعات" : "Balance due"}</span><strong>{formatMoney(data.amountDue, data.currency, locale)}</strong></div>
+          )}
         </div>
       </div>
 
       <div className="preview-amount-words">
         <span>{locale === "ar" ? "المبلغ بالحروف / Amount in Words" : "Amount in Words / المبلغ بالحروف"}</span>
-        <p>{amountInWords(totals.total, data.currency, locale)}</p>
+        <p>{amountInWords(data.paymentAmount ?? totals.total, data.currency, locale)}</p>
       </div>
 
       <section className="preview-signatures">
@@ -170,6 +184,13 @@ export const DocumentPreview = forwardRef<HTMLDivElement, Props>(function Docume
         )}
       </footer>
       {isClassic && <div className="classic-rule" style={{ background: accent }} />}
+      {previewWatermark && (
+        <div className="preview-watermark" aria-hidden="true">
+          {Array.from({ length: 5 }, (_, index) => (
+            <span key={index}>معاينة فقط — قَـبْـض | PREVIEW</span>
+          ))}
+        </div>
+      )}
     </div>
   );
 });

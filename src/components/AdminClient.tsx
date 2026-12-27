@@ -1,11 +1,11 @@
 "use client";
 
 import { BarChart3, FileText, Search, ShieldCheck, Users } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState, type FormEvent } from "react";
 
 export type AdminRole = "owner" | "support" | "marketer" | "developer";
 type SettingKey = "content" | "pricing" | "promo_banner" | "integrations" | "feature_flags";
-type Tab = "overview" | "users" | "team" | "templates" | "audit" | "analytics" | "content" | "pricing" | "promos" | "integrations";
+type Tab = "overview" | "users" | "team" | "templates" | "audit" | "analytics" | "content" | "pricing" | "promos" | "integrations" | "feedbacks" | "announcements";
 
 export interface AdminSetting {
   key: SettingKey;
@@ -65,6 +65,28 @@ export interface AuditLog {
   created_at: string;
 }
 
+export interface AdminFeedback {
+  id: string;
+  user_email: string;
+  category: "idea" | "bug" | "other";
+  message: string;
+  status: "new" | "in_progress" | "resolved";
+  created_at: string;
+}
+
+export interface AdminAnnouncement {
+  id: string;
+  version: string;
+  title_ar: string;
+  title_en: string;
+  body_ar: string;
+  body_en: string;
+  status: "draft" | "published";
+  show_modal: boolean;
+  published_at: string | null;
+  created_at: string;
+}
+
 interface Props {
   role: AdminRole;
   actorEmail: string;
@@ -74,6 +96,8 @@ interface Props {
   auditLogs: AuditLog[];
   settings: AdminSetting[];
   promoCodes: PromoCode[];
+  feedbacks: AdminFeedback[];
+  announcements: AdminAnnouncement[];
   setupWarning?: string;
 }
 
@@ -187,7 +211,7 @@ function auditTargetLabel(key: string): BilingualText {
   };
 }
 
-export function AdminClient({ role, actorEmail, profiles, documents, templates, auditLogs, settings, promoCodes, setupWarning }: Props) {
+export function AdminClient({ role, actorEmail, profiles, documents, templates, auditLogs, settings, promoCodes, feedbacks, announcements, setupWarning }: Props) {
   const [tab, setTab] = useState<Tab>(
     role === "owner" ? "overview" : role === "support" ? "users" : role === "developer" ? "integrations" : "analytics",
   );
@@ -205,9 +229,11 @@ export function AdminClient({ role, actorEmail, profiles, documents, templates, 
           { id: "team", label: "الفريق والصلاحيات" },
           { id: "templates", label: "القوالب الرائجة" },
           { id: "audit", label: "سجل التدقيق" },
+          { id: "announcements", label: "ما الجديد؟" },
+          { id: "feedbacks", label: "الملاحظات والاقتراحات" },
         ]
       : role === "support"
-        ? [{ id: "users", label: "المستخدمون والاشتراكات" }]
+        ? [{ id: "users", label: "المستخدمون والاشتراكات" }, { id: "feedbacks", label: "الملاحظات والاقتراحات" }]
         : role === "marketer"
           ? [{ id: "analytics", label: "التحليلات" }, { id: "templates", label: "القوالب الرائجة" }]
           : [{ id: "integrations", label: "التكاملات" }];
@@ -264,6 +290,8 @@ export function AdminClient({ role, actorEmail, profiles, documents, templates, 
         {tab === "pricing" && role === "owner" && <PricingPanel pricing={setting("pricing")} promo={setting("promo_banner")} perform={perform} />}
         {tab === "promos" && role === "owner" && <PromoPanel promos={promoCodes} perform={perform} />}
         {tab === "integrations" && (role === "owner" || role === "developer") && <IntegrationsPanel integrations={setting("integrations")} flags={setting("feature_flags")} perform={perform} />}
+        {tab === "feedbacks" && (role === "owner" || role === "support") && <FeedbackPanel feedbacks={feedbacks} perform={perform} />}
+        {tab === "announcements" && role === "owner" && <AnnouncementsPanel announcements={announcements} perform={perform} />}
       </div>
     </main>
   );
@@ -463,6 +491,122 @@ function TemplateEditor({ template, perform }: { template: AdminTemplate; perfor
     </div>
     <button onClick={() => void perform({ action: "update_template", templateId: template.id, labelAr, labelEn, promptAr, promptEn })} className="primary-button mt-3">حفظ القالب</button>
   </article>;
+}
+
+function FeedbackPanel({ feedbacks, perform }: { feedbacks: AdminFeedback[]; perform: Action }) {
+  const [busyId, setBusyId] = useState("");
+  return <section className="dashboard-section mt-7">
+    <h2>الملاحظات والاقتراحات</h2>
+    <p className="text-sm text-slate-600 dark:text-slate-300">تظهر هنا آخر 200 ملاحظة، ولا تُعرض للمستخدمين الآخرين.</p>
+    {feedbacks.length === 0 ? <p className="mt-4 text-sm text-slate-500">لا توجد ملاحظات حالياً.</p> : <div className="mt-4 grid gap-3">
+      {feedbacks.map((feedback) => <article key={feedback.id} className="rounded-2xl border border-slate-200 p-4 dark:border-slate-700">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div><strong dir="ltr" className="block text-start">{feedback.user_email}</strong><span className="mt-1 block text-xs text-slate-500">{feedback.category} · {new Date(feedback.created_at).toLocaleString("ar-SA")}</span></div>
+          <select
+            value={feedback.status}
+            disabled={busyId === feedback.id}
+            onChange={async (event) => {
+              const status = event.target.value as AdminFeedback["status"];
+              setBusyId(feedback.id);
+              await perform({ action: "update_feedback_status", feedbackId: feedback.id, feedbackStatus: status });
+              setBusyId("");
+            }}
+            className="field-input w-auto"
+            aria-label="حالة الملاحظة"
+          >
+            <option value="new">جديدة</option><option value="in_progress">قيد المراجعة</option><option value="resolved">تمت المعالجة</option>
+          </select>
+        </div>
+        <p className="mt-3 whitespace-pre-wrap break-words leading-7">{feedback.message}</p>
+      </article>)}
+    </div>}
+  </section>;
+}
+
+function AnnouncementsPanel({ announcements, perform }: { announcements: AdminAnnouncement[]; perform: Action }) {
+  const [editingId, setEditingId] = useState("");
+  const [version, setVersion] = useState("");
+  const [titleAr, setTitleAr] = useState("");
+  const [titleEn, setTitleEn] = useState("");
+  const [bodyAr, setBodyAr] = useState("");
+  const [bodyEn, setBodyEn] = useState("");
+  const [status, setStatus] = useState<AdminAnnouncement["status"]>("draft");
+  const [showModal, setShowModal] = useState(false);
+  const [busy, setBusy] = useState(false);
+
+  function reset() {
+    setEditingId("");
+    setVersion("");
+    setTitleAr("");
+    setTitleEn("");
+    setBodyAr("");
+    setBodyEn("");
+    setStatus("draft");
+    setShowModal(false);
+  }
+
+  async function save(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setBusy(true);
+    await perform({
+      action: "save_announcement",
+      announcementId: editingId || undefined,
+      version: version.trim(),
+      titleAr: titleAr.trim(),
+      titleEn: titleEn.trim(),
+      bodyAr: bodyAr.trim(),
+      bodyEn: bodyEn.trim(),
+      announcementStatus: status,
+      showModal,
+    });
+    setBusy(false);
+    if (!editingId) reset();
+  }
+
+  return <section className="dashboard-section mt-7">
+    <h2>إدارة «ما الجديد؟»</h2>
+    <p className="text-sm text-slate-600 dark:text-slate-300">أنشئ إعلاناً ثنائي اللغة. تظهر النافذة المنبثقة مرة واحدة لكل مستخدم عند تفعيلها، بينما يبقى سجل الإعلانات المنشورة متاحاً دائماً.</p>
+    <form onSubmit={(event) => void save(event)} className="mt-5 grid gap-3">
+      <label className="field max-w-xs"><span>رقم النسخة (مثال v1.5)</span><input required pattern="v[0-9]+(\.[0-9]+){1,2}" maxLength={24} value={version} onChange={(event) => setVersion(event.target.value)} className="field-input" /></label>
+      <div className="grid gap-4 md:grid-cols-2">
+        <fieldset className="grid gap-3 rounded-xl border border-slate-200 p-4 dark:border-slate-700"><legend className="px-2 font-bold">العربية</legend>
+          <label className="field"><span>العنوان</span><input required maxLength={160} value={titleAr} onChange={(event) => setTitleAr(event.target.value)} className="field-input" /></label>
+          <label className="field"><span>تفاصيل التحديث</span><textarea required maxLength={5000} value={bodyAr} onChange={(event) => setBodyAr(event.target.value)} className="field-input min-h-28" /></label>
+        </fieldset>
+        <fieldset className="grid gap-3 rounded-xl border border-slate-200 p-4 dark:border-slate-700"><legend className="px-2 font-bold">English</legend>
+          <label className="field"><span>Title</span><input required maxLength={160} value={titleEn} onChange={(event) => setTitleEn(event.target.value)} className="field-input" /></label>
+          <label className="field"><span>Update details</span><textarea required maxLength={5000} value={bodyEn} onChange={(event) => setBodyEn(event.target.value)} className="field-input min-h-28" /></label>
+        </fieldset>
+      </div>
+      <div className="flex flex-wrap items-center gap-4">
+        <label className="flex items-center gap-2"><input type="checkbox" checked={showModal} onChange={(event) => setShowModal(event.target.checked)} />عرض نافذة مرة واحدة للتحديث المهم</label>
+        <label className="flex items-center gap-2">الحالة
+          <select value={status} onChange={(event) => setStatus(event.target.value as AdminAnnouncement["status"])} className="field-input w-auto">
+            <option value="draft">مسودة</option><option value="published">منشور</option>
+          </select>
+        </label>
+      </div>
+      <div className="flex flex-wrap gap-2">
+        <button disabled={busy} className="primary-button disabled:opacity-50">{busy ? "جارٍ الحفظ..." : editingId ? "حفظ التعديل" : "حفظ الإعلان"}</button>
+        {editingId && <button type="button" onClick={reset} className="secondary-button">إلغاء التعديل</button>}
+      </div>
+    </form>
+    <div className="mt-8 grid gap-3">
+      {announcements.map((announcement) => <article key={announcement.id} className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 p-4 dark:border-slate-700">
+        <div><strong>{announcement.version} · {announcement.title_ar}</strong><p className="mt-1 text-xs text-slate-500">{announcement.status === "published" ? "منشور" : "مسودة"}{announcement.show_modal ? " · نافذة منبثقة" : ""}</p></div>
+        <button type="button" onClick={() => {
+          setEditingId(announcement.id);
+          setVersion(announcement.version);
+          setTitleAr(announcement.title_ar);
+          setTitleEn(announcement.title_en);
+          setBodyAr(announcement.body_ar);
+          setBodyEn(announcement.body_en);
+          setStatus(announcement.status);
+          setShowModal(announcement.show_modal);
+        }} className="secondary-button">تعديل</button>
+      </article>)}
+    </div>
+  </section>;
 }
 
 function Analytics({ profiles, documents }: { profiles: AdminProfile[]; documents: AdminDocument[] }) {

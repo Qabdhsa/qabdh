@@ -203,6 +203,7 @@ export function Navbar({ locale }: { locale: Locale }) {
             <a href={`${prefix}/#builder`} className="nav-link">{t.navBuilder}</a>
             <Link href={`${prefix}/pricing`} className="nav-link">{t.navPricing}</Link>
             <Link href={`${prefix}/dashboard`} className="nav-link">{t.navDashboard}</Link>
+            {authUserId && <Link href={`${prefix}/dashboard#whats-new`} className="nav-link">{locale === "ar" ? "ما الجديد؟" : "What's new?"}</Link>}
           </nav>
           <div className="flex items-center gap-2">
             <Link
@@ -283,6 +284,7 @@ export function Navbar({ locale }: { locale: Locale }) {
               <a href={`${prefix}/#builder`} onClick={() => setOpen(false)} className="nav-link">{t.navBuilder}</a>
               <Link href={`${prefix}/pricing`} onClick={() => setOpen(false)} className="nav-link">{t.navPricing}</Link>
               <Link href={`${prefix}/dashboard`} onClick={() => setOpen(false)} className="nav-link">{t.navDashboard}</Link>
+              {authUserId && <Link href={`${prefix}/dashboard#whats-new`} onClick={() => setOpen(false)} className="nav-link">{locale === "ar" ? "ما الجديد؟" : "What's new?"}</Link>}
               {canAccessAdmin && (
                 <Link
                   href="/admin"

@@ -94,6 +94,9 @@ export function DocumentBuilder({ locale, aiEnabled = true, freeMonthlyExports =
   const [selectedTemplateCategory, setSelectedTemplateCategory] = useState<string>();
   const [aiLoading, setAiLoading] = useState(false);
   const [aiError, setAiError] = useState("");
+  const [termsLoading, setTermsLoading] = useState(false);
+  const [termsError, setTermsError] = useState("");
+  const [termsSuggestion, setTermsSuggestion] = useState("");
   const [saveStatus, setSaveStatus] = useState("");
   const [fullscreen, setFullscreen] = useState(false);
   const [plan, setPlan] = useState<PlanTier>("free");
@@ -349,6 +352,30 @@ export function DocumentBuilder({ locale, aiEnabled = true, freeMonthlyExports =
     }
   }
 
+  async function enhanceTerms() {
+    if (!data.terms.trim()) {
+      setTermsError(locale === "ar" ? "أضف الشروط أولاً حتى نتمكن من تحسين صياغتها." : "Add your terms first so they can be improved.");
+      return;
+    }
+    setTermsLoading(true);
+    setTermsError("");
+    setTermsSuggestion("");
+    try {
+      const response = await fetch("/api/ai-enhance-terms", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ text: data.terms, locale }),
+      });
+      const result = await response.json() as { suggestion?: string; error?: string };
+      if (!response.ok || !result.suggestion) throw new Error(result.error ?? "Could not enhance terms");
+      setTermsSuggestion(result.suggestion);
+    } catch (error) {
+      setTermsError(error instanceof Error ? error.message : "Could not enhance terms");
+    } finally {
+      setTermsLoading(false);
+    }
+  }
+
   function selectTemplate(template: TrendingTemplate) {
     setSelectedTemplateId(template.id);
     setSelectedTemplateCategory(template.category_key);
@@ -486,17 +513,21 @@ export function DocumentBuilder({ locale, aiEnabled = true, freeMonthlyExports =
         <Bot className="text-emerald-600" size={22} />
         <div className="flex-1">
           <p className="text-sm font-bold">{t.aiTitle}</p>
-          <input
+          <label htmlFor="ai-smart-fill" className="mb-1 block text-sm font-bold">
+            {locale === "ar" ? "اكتب تفاصيل اتفاقك هنا للذكاء الاصطناعي" : "Describe your deal for AI"}
+          </label>
+          <textarea
+            id="ai-smart-fill"
+            rows={2}
             value={aiPrompt}
             onChange={(e) => setAiPrompt(e.target.value)}
-            onKeyDown={(e) => e.key === "Enter" && smartFill()}
             placeholder={t.aiPlaceholder}
-            className="mt-1 w-full bg-transparent text-sm outline-none"
+            className="ai-prompt-input mt-1 w-full resize-y rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 text-sm outline-none transition focus:border-emerald-600 focus:ring-2 focus:ring-emerald-600/20 dark:border-slate-700 dark:bg-slate-900"
           />
         </div>
         <button onClick={smartFill} disabled={aiLoading || !aiEnabled} className="primary-button shrink-0">
           {aiLoading ? <Loader2 className="animate-spin" size={17} /> : <Bot size={17} />}
-          <span className="hidden sm:inline">{aiLoading ? t.aiThinking : t.aiButton}</span>
+          <span className="text-xs sm:text-sm">{aiLoading ? t.aiThinking : t.aiButton}</span>
         </button>
       </div>
       {!aiEnabled && <p className="mt-2 text-sm text-slate-600 dark:text-slate-300">{locale === "ar" ? "التعبئة الذكية متوقفة مؤقتاً." : "AI smart fill is temporarily disabled."}</p>}
@@ -578,6 +609,22 @@ export function DocumentBuilder({ locale, aiEnabled = true, freeMonthlyExports =
             <div className="grid gap-3">
               <label className="field"><span>{t.notes}</span><textarea value={data.notes} onChange={(e) => updateData("notes", e.target.value)} className={`${inputClass} min-h-20`} /></label>
               <label className="field"><span>{t.terms}</span><textarea value={data.terms} onChange={(e) => updateData("terms", e.target.value)} className={`${inputClass} min-h-24`} /></label>
+              <button type="button" onClick={() => void enhanceTerms()} disabled={termsLoading} className="secondary-button w-fit disabled:opacity-60">
+                {termsLoading ? <Loader2 className="animate-spin" size={16} /> : <Bot size={16} />}
+                {termsLoading ? (locale === "ar" ? "جارٍ تحسين الصياغة..." : "Improving wording...") : (locale === "ar" ? "✨ تحسين الصياغة" : "✨ Improve wording")}
+              </button>
+              {termsError && <p role="alert" className="text-sm text-red-700 dark:text-red-300">{termsError}</p>}
+              {termsSuggestion && (
+                <div className="grid gap-3 rounded-xl border border-emerald-200 bg-emerald-50/70 p-3 dark:border-emerald-900 dark:bg-emerald-950/40">
+                  <label className="field">
+                    <span>{locale === "ar" ? "راجع الصياغة المقترحة وعدّلها قبل اعتمادها" : "Review and edit the suggestion before applying"}</span>
+                    <textarea value={termsSuggestion} onChange={(event) => setTermsSuggestion(event.target.value)} className={`${inputClass} min-h-24`} />
+                  </label>
+                  <button type="button" onClick={() => { updateData("terms", termsSuggestion); setTermsSuggestion(""); }} className="primary-button w-fit">
+                    {locale === "ar" ? "اعتماد الصياغة" : "Apply wording"}
+                  </button>
+                </div>
+              )}
             </div>
           </FormSection>
 
@@ -616,7 +663,7 @@ export function DocumentBuilder({ locale, aiEnabled = true, freeMonthlyExports =
           </div>
           <div className="preview-stage">
             <A4PreviewScaler>
-              <DocumentPreview data={data} locale={locale} plan={plan} />
+              <DocumentPreview data={data} locale={locale} plan={plan} previewWatermark={!authenticatedUserId} />
             </A4PreviewScaler>
           </div>
         </div>
@@ -639,7 +686,7 @@ export function DocumentBuilder({ locale, aiEnabled = true, freeMonthlyExports =
           </div>
           <div className="flex justify-center">
             <A4PreviewScaler>
-              <DocumentPreview id="document-preview-fullscreen" data={data} locale={locale} plan={plan} />
+              <DocumentPreview id="document-preview-fullscreen" data={data} locale={locale} plan={plan} previewWatermark={!authenticatedUserId} />
             </A4PreviewScaler>
           </div>
         </div>

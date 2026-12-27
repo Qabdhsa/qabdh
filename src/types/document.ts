@@ -44,6 +44,10 @@ export interface DocumentData {
   terms: string;
   template: TemplateType;
   accent: string;
+  paymentAmount?: number;
+  amountPaid?: number;
+  amountDue?: number;
+  sourceDocumentNumber?: string;
 }
 
 export interface AIParsedDocument {

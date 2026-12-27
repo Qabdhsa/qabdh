@@ -7,7 +7,7 @@ type AdminRole = "owner" | "support" | "marketer" | "developer";
 type EffectiveRole = AdminRole | "user";
 
 interface AdminActionBody {
-  action?: "set_plan" | "reset_usage" | "set_role" | "ban_user" | "update_template" | "update_setting" | "create_promo" | "toggle_promo";
+  action?: "set_plan" | "reset_usage" | "set_role" | "ban_user" | "update_template" | "update_setting" | "create_promo" | "toggle_promo" | "save_announcement" | "update_feedback_status";
   targetEmail?: string;
   planTier?: "free" | "pro";
   duration?: "month" | "quarter" | "year" | "lifetime" | "free";
@@ -26,9 +26,22 @@ interface AdminActionBody {
   expiresAt?: string;
   usageLimit?: number | null;
   providerDiscountId?: string;
+  announcementId?: string;
+  version?: string;
+  titleAr?: string;
+  titleEn?: string;
+  bodyAr?: string;
+  bodyEn?: string;
+  announcementStatus?: "draft" | "published";
+  showModal?: boolean;
+  feedbackId?: string;
+  feedbackStatus?: "new" | "in_progress" | "resolved";
 }
 
 export async function POST(request: NextRequest) {
+  if (Number(request.headers.get("content-length") ?? 0) > 60000) {
+    return NextResponse.json({ error: "Request is too large" }, { status: 413 });
+  }
   let body: AdminActionBody;
   try {
     body = (await request.json()) as AdminActionBody;
@@ -67,7 +80,65 @@ export async function POST(request: NextRequest) {
 
   let targetInfo: Record<string, unknown> = {};
   let emailWarning: string | undefined;
-  if (body.action === "update_template") {
+  if (body.action === "save_announcement") {
+    if (actorRole !== "owner") return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+    if (
+      typeof body.version !== "string" || !/^v\d+(\.\d+){1,2}$/.test(body.version) ||
+      typeof body.titleAr !== "string" || !body.titleAr.trim() || body.titleAr.length > 160 ||
+      typeof body.titleEn !== "string" || !body.titleEn.trim() || body.titleEn.length > 160 ||
+      typeof body.bodyAr !== "string" || !body.bodyAr.trim() || body.bodyAr.length > 5000 ||
+      typeof body.bodyEn !== "string" || !body.bodyEn.trim() || body.bodyEn.length > 5000 ||
+      (body.announcementStatus !== "draft" && body.announcementStatus !== "published") ||
+      typeof body.showModal !== "boolean"
+    ) {
+      return NextResponse.json({ error: "Invalid announcement details" }, { status: 400 });
+    }
+
+    const now = new Date().toISOString();
+    const values = {
+      version: body.version,
+      title_ar: body.titleAr.trim(),
+      title_en: body.titleEn.trim(),
+      body_ar: body.bodyAr.trim(),
+      body_en: body.bodyEn.trim(),
+      status: body.announcementStatus,
+      show_modal: body.showModal,
+      updated_at: now,
+    };
+    if (body.announcementId) {
+      const { data: current, error: currentError } = await admin.from("announcements")
+        .select("id,published_at")
+        .eq("id", body.announcementId)
+        .maybeSingle();
+      if (currentError) return NextResponse.json({ error: "Could not load announcement" }, { status: 500 });
+      if (!current) return NextResponse.json({ error: "Announcement not found" }, { status: 404 });
+      const { error } = await admin.from("announcements").update({
+        ...values,
+        published_at: body.announcementStatus === "published" ? current.published_at ?? now : null,
+      }).eq("id", body.announcementId);
+      if (error) return NextResponse.json({ error: error.code === "23505" ? "Version already exists" : "Could not save announcement" }, { status: 400 });
+      targetInfo = { announcementId: body.announcementId, version: body.version, status: body.announcementStatus };
+    } else {
+      const { data, error } = await admin.from("announcements").insert({
+        ...values,
+        published_at: body.announcementStatus === "published" ? now : null,
+      }).select("id").single();
+      if (error) return NextResponse.json({ error: error.code === "23505" ? "Version already exists" : "Could not create announcement" }, { status: 400 });
+      targetInfo = { announcementId: data.id, version: body.version, status: body.announcementStatus };
+    }
+  } else if (body.action === "update_feedback_status") {
+    if ((actorRole !== "owner" && actorRole !== "support") ||
+      typeof body.feedbackId !== "string" ||
+      !/^[0-9a-f]{8}-[0-9a-f-]{27}$/i.test(body.feedbackId) ||
+      !["new", "in_progress", "resolved"].includes(body.feedbackStatus ?? "")) {
+      return NextResponse.json({ error: "Forbidden or invalid feedback update" }, { status: 403 });
+    }
+    const { error } = await admin.from("feedbacks")
+      .update({ status: body.feedbackStatus })
+      .eq("id", body.feedbackId);
+    if (error) return NextResponse.json({ error: "Could not update feedback status" }, { status: 500 });
+    targetInfo = { feedbackId: body.feedbackId, status: body.feedbackStatus };
+  } else if (body.action === "update_template") {
     if (actorRole !== "owner" && actorRole !== "marketer") {
       return NextResponse.json({ error: "Forbidden" }, { status: 403 });
     }

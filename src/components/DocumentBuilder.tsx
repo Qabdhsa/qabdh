@@ -480,13 +480,68 @@ export function DocumentBuilder({ locale, aiEnabled = true, freeMonthlyExports =
       currency: data.currency,
       status: "draft",
     }, { onConflict: "user_id,guest_draft_key" });
-    if (!error) localStorage.setItem(DRAFT_OWNER_KEY, auth.user.id);
+    if (error) {
+      setSaveStatus(error.message);
+      return;
+    }
+    localStorage.setItem(DRAFT_OWNER_KEY, auth.user.id);
+
+    const { error: profileError } = await supabase
+      .from("profiles")
+      .update({
+        business_name: data.sender.name.trim(),
+        logo_url: data.sender.logo || null,
+        iban: data.sender.iban.trim() || null,
+      })
+      .eq("id", auth.user.id);
+    if (profileError) console.error("Could not save sender profile", profileError);
+
+    let clientError: Error | null = null;
+    const clientName = data.client.name.trim();
+    if (clientName) {
+      let existingClientQuery = supabase
+        .from("clients")
+        .select("id")
+        .eq("user_id", auth.user.id)
+        .eq("name", clientName);
+      if (data.client.phone.trim()) {
+        existingClientQuery = existingClientQuery.eq("phone", data.client.phone.trim());
+      } else if (data.client.email.trim()) {
+        existingClientQuery = existingClientQuery.eq("email", data.client.email.trim());
+      } else {
+        existingClientQuery = existingClientQuery.eq("company", data.client.company.trim());
+      }
+      const { data: existingClient, error: clientLookupError } = await existingClientQuery
+        .limit(1)
+        .maybeSingle();
+      if (clientLookupError) {
+        clientError = clientLookupError;
+      } else {
+        const clientDetails = {
+          name: clientName,
+          company: data.client.company.trim(),
+          phone: data.client.phone.trim(),
+          email: data.client.email.trim(),
+        };
+        const { error: clientSaveError } = existingClient
+          ? await supabase.from("clients").update(clientDetails).eq("id", existingClient.id)
+          : await supabase.from("clients").insert({ user_id: auth.user.id, ...clientDetails });
+        if (clientSaveError) clientError = clientSaveError;
+      }
+    }
+    if (profileError || clientError) {
+      if (clientError) console.error("Could not save client to address book", clientError);
+      setSaveStatus(
+        locale === "ar"
+          ? "تم حفظ المستند، لكن تعذر حفظ ملف المُرسِل أو بيانات العميل."
+          : "Document saved, but the sender profile or client details could not be saved.",
+      );
+      return;
+    }
     setSaveStatus(
-      error
-        ? error.message
-        : locale === "ar"
-          ? "تم حفظ المستند في حسابك بنجاح!"
-          : "Document saved to the cloud.",
+      locale === "ar"
+        ? "تم حفظ المستند وبيانات المُرسِل والعميل في حسابك بنجاح!"
+        : "Document, sender profile, and client details saved to your account.",
     );
   }
 

@@ -806,8 +806,25 @@ export function DashboardClient({ locale, freeMonthlyExports = 3, proPricing = {
   }
 
   const ar = locale === "ar";
-  const totalQuoted = documents.reduce((sum, row) => sum + row.total, 0);
-  const pending = documents.filter((row) => row.status !== "paid").reduce((sum, row) => sum + row.total, 0);
+  const totalQuoted = documents
+    .filter((row) => row.doc_type === "quotation" && !row.source_document_id)
+    .reduce((sum, row) => sum + row.total, 0);
+  const pendingPaymentsByDocument = new Map<string, number>();
+  for (const payment of payments) {
+    if (payment.status !== "paid") {
+      pendingPaymentsByDocument.set(
+        payment.document_id,
+        (pendingPaymentsByDocument.get(payment.document_id) ?? 0) + payment.amount,
+      );
+    }
+  }
+  const pending = documents.reduce((sum, row) => {
+    if (row.source_document_id) return sum;
+    if (documentsWithPaymentSchedules.has(row.id)) {
+      return sum + (pendingPaymentsByDocument.get(row.id) ?? 0);
+    }
+    return row.status === "paid" ? sum : sum + row.total;
+  }, 0);
   const collectedSummary = currencyCodes
     .filter((currency) => (collectedAmounts.get(currency) ?? 0) > 0)
     .map((currency) => `${(collectedAmounts.get(currency) ?? 0).toLocaleString(ar ? "ar-SA" : "en-US", { maximumFractionDigits: 2 })} ${currency}`)

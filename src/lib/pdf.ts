@@ -2,16 +2,14 @@
 
 import type { DocumentData, Locale } from "@/types/document";
 import { calculateTotals, formatMoney } from "@/lib/utils";
+import html2canvas from "html2canvas";
+import { jsPDF } from "jspdf";
 
 export async function exportDocumentToPdf(
   element: HTMLElement,
   data: DocumentData,
   locale: Locale,
 ): Promise<void> {
-  const [{ default: html2canvas }, { jsPDF }] = await Promise.all([
-    import("html2canvas"),
-    import("jspdf"),
-  ]);
   const pdf = new jsPDF({ orientation: "portrait", unit: "mm", format: "a4", compress: true });
   let canvas: HTMLCanvasElement | null = null;
   try {

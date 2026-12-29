@@ -485,7 +485,8 @@ export function DashboardClient({ locale, freeMonthlyExports = 3, proPricing = {
       })),
     };
     localStorage.setItem("qabdh_document", JSON.stringify(document));
-    window.location.assign(locale === "en" ? "/en/#builder" : "/#builder");
+    const editQuery = `?edit=${encodeURIComponent(row.id)}`;
+    window.location.assign(locale === "en" ? `/en/${editQuery}#builder` : `/${editQuery}#builder`);
   }
 
   function downloadDocument(row: DocumentRow) {

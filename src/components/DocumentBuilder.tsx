@@ -209,7 +209,12 @@ export function DocumentBuilder({ locale, aiEnabled = true, freeMonthlyExports =
   }, [data, hydrated]);
 
   useEffect(() => {
-    if (!hydrated || !authenticatedUserId || !isMeaningfulDraft(data)) return;
+    if (
+      !hydrated ||
+      !authenticatedUserId ||
+      new URLSearchParams(window.location.search).get("edit") ||
+      !isMeaningfulDraft(data)
+    ) return;
     const configuredSupabase = createClient();
     if (!configuredSupabase) return;
     const supabase = configuredSupabase;
@@ -466,23 +471,44 @@ export function DocumentBuilder({ locale, aiEnabled = true, freeMonthlyExports =
       return;
     }
     const totals = calculateTotals(data);
-    const { error } = await supabase.from("documents").upsert({
-      user_id: auth.user.id,
+    const documentValues = {
       doc_type: data.type,
       doc_number: data.number,
       client_data: data.client,
       items: data.items,
       document_data: data,
-      guest_draft_key: "qabdh_document",
       subtotal: totals.subtotal,
       vat_amount: totals.vatAmount,
       total: totals.total,
       currency: data.currency,
-      status: "draft",
-    }, { onConflict: "user_id,guest_draft_key" });
-    if (error) {
-      setSaveStatus(error.message);
-      return;
+    };
+    const editingDocumentId = new URLSearchParams(window.location.search).get("edit");
+    if (editingDocumentId) {
+      const { data: updatedDocument, error } = await supabase
+        .from("documents")
+        .update(documentValues)
+        .eq("id", editingDocumentId)
+        .eq("user_id", auth.user.id)
+        .select("id")
+        .maybeSingle();
+      if (error || !updatedDocument) {
+        setSaveStatus(
+          error?.message ??
+            (locale === "ar" ? "تعذر العثور على المستند المراد تعديله." : "The document to edit could not be found."),
+        );
+        return;
+      }
+    } else {
+      const { error } = await supabase.from("documents").upsert({
+        ...documentValues,
+        user_id: auth.user.id,
+        guest_draft_key: "qabdh_document",
+        status: "draft",
+      }, { onConflict: "user_id,guest_draft_key" });
+      if (error) {
+        setSaveStatus(error.message);
+        return;
+      }
     }
     localStorage.setItem(DRAFT_OWNER_KEY, auth.user.id);
 

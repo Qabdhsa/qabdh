@@ -472,6 +472,7 @@ export function DocumentBuilder({ locale, aiEnabled = true, freeMonthlyExports =
       doc_number: data.number,
       client_data: data.client,
       items: data.items,
+      document_data: data,
       subtotal: totals.subtotal,
       vat_amount: totals.vatAmount,
       total: totals.total,

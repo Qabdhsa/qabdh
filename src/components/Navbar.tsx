@@ -17,13 +17,21 @@ function isAdminAccessRole(role: string | null | undefined): role is AdminAccess
   return role === "owner" || role === "support" || role === "marketer" || role === "developer";
 }
 
+function getDisplayName(metadata: Record<string, unknown> | undefined): string {
+  if (!metadata) return "";
+  const value = ["username", "user_name", "full_name", "name", "business_name"]
+    .map((key) => metadata[key])
+    .find((candidate): candidate is string => typeof candidate === "string" && Boolean(candidate.trim()));
+  return value?.trim() ?? "";
+}
+
 export function Navbar({ locale }: { locale: Locale }) {
   const t = getDictionary(locale);
   const [open, setOpen] = useState(false);
   const [authOpen, setAuthOpen] = useState(false);
   const [dark, setDark] = useState(false);
   const [authUserId, setAuthUserId] = useState<string | null>(null);
-  const [authUserEmail, setAuthUserEmail] = useState("");
+  const [authUserDisplayName, setAuthUserDisplayName] = useState("");
   const [authReady, setAuthReady] = useState(false);
   const [signingOut, setSigningOut] = useState(false);
   const [signOutError, setSignOutError] = useState("");
@@ -62,17 +70,17 @@ export function Navbar({ locale }: { locale: Locale }) {
     let active = true;
     let authEventReceived = false;
 
-    const updateAuthUser = (userId: string | null, email: string | null) => {
+    const updateAuthUser = (userId: string | null, displayName: string) => {
       authEventReceived = true;
       if (!active) return;
       setAuthUserId(userId);
-      setAuthUserEmail(email ?? "");
+      setAuthUserDisplayName(displayName);
       setAuthReady(true);
       if (!userId) setSubscription(null);
     };
 
     const { data: listener } = supabase.auth.onAuthStateChange((_event, session) => {
-      updateAuthUser(session?.user.id ?? null, session?.user.email ?? null);
+      updateAuthUser(session?.user.id ?? null, getDisplayName(session?.user.user_metadata));
     });
 
     const refreshAuthState = () => {
@@ -82,7 +90,7 @@ export function Navbar({ locale }: { locale: Locale }) {
           console.error("Could not refresh navbar session", error);
           return;
         }
-        if (active) updateAuthUser(data.session?.user.id ?? null, data.session?.user.email ?? null);
+        if (active) updateAuthUser(data.session?.user.id ?? null, getDisplayName(data.session?.user.user_metadata));
       }).catch((error: unknown) => {
         console.error("Could not refresh navbar auth state", error);
       });
@@ -94,7 +102,7 @@ export function Navbar({ locale }: { locale: Locale }) {
       if (error) console.error("Could not load navbar session", error);
       if (active && !authEventReceived) {
         setAuthUserId(data.session?.user.id ?? null);
-        setAuthUserEmail(data.session?.user.email ?? "");
+        setAuthUserDisplayName(getDisplayName(data.session?.user.user_metadata));
         setAuthReady(true);
       }
     }).catch((error: unknown) => {
@@ -244,13 +252,12 @@ export function Navbar({ locale }: { locale: Locale }) {
             {authReady && authUserId ? (
               <details className="relative hidden sm:block">
                 <summary className="flex max-w-56 cursor-pointer list-none items-center gap-2 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-bold text-slate-700 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100">
-                  <span className="max-w-32 truncate">{subscription?.business_name || authUserEmail}</span>
+                  <span className="max-w-32 truncate">{subscription?.business_name || authUserDisplayName || (locale === "ar" ? "حسابي" : "My account")}</span>
                   <span className="rounded-md bg-emerald-50 px-1.5 py-0.5 text-[9px] font-black text-emerald-800 dark:bg-emerald-950 dark:text-emerald-200">
                     {isPro ? "PRO" : "FREE"}
                   </span>
                 </summary>
                 <div className="absolute end-0 top-full z-50 mt-2 w-64 rounded-2xl border border-slate-200 bg-white p-2 shadow-xl dark:border-slate-700 dark:bg-slate-900">
-                  <p className="truncate px-3 py-2 text-xs text-slate-500" dir="ltr">{authUserEmail}</p>
                   <Link href={`${prefix}/dashboard`} className="block rounded-xl px-3 py-2 text-sm hover:bg-slate-50 dark:hover:bg-slate-800">
                     {locale === "ar" ? "لوحة التحكم" : "Dashboard"}
                   </Link>
@@ -309,7 +316,7 @@ export function Navbar({ locale }: { locale: Locale }) {
                       {new Date(subscription.subscription_end_date).toLocaleDateString(locale === "ar" ? "ar-SA" : "en-US")}
                     </span>
                   )}
-                  {authUserEmail && <p className="px-2 text-xs text-slate-500" dir="ltr">{authUserEmail}</p>}
+                  <p className="px-2 text-xs text-slate-500">{subscription.business_name || authUserDisplayName || (locale === "ar" ? "حسابي" : "My account")}</p>
                 </Link>
               )}
               {authReady && (

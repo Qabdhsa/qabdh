@@ -452,6 +452,7 @@ export function DashboardClient({ locale, freeMonthlyExports = 3, proPricing = {
       doc_number: `${source.doc_number}-COPY`,
       client_data: source.client_data,
       items: source.items,
+      document_data: source.document_data ?? null,
       subtotal: source.subtotal,
       vat_amount: source.vat_amount,
       total: source.total,
@@ -498,7 +499,7 @@ export function DashboardClient({ locale, freeMonthlyExports = 3, proPricing = {
       sender: {
         ...base.sender,
         ...(row.document_data?.sender ?? {}),
-        name: profile?.business_name || base.sender.name,
+        name: row.document_data?.sender?.name || profile?.business_name || base.sender.name,
         logo: profile?.logo_url || row.document_data?.sender.logo || "",
         iban: profile?.iban || row.document_data?.sender.iban || "",
       },

@@ -466,19 +466,20 @@ export function DocumentBuilder({ locale, aiEnabled = true, freeMonthlyExports =
       return;
     }
     const totals = calculateTotals(data);
-    const { error } = await supabase.from("documents").insert({
+    const { error } = await supabase.from("documents").upsert({
       user_id: auth.user.id,
       doc_type: data.type,
       doc_number: data.number,
       client_data: data.client,
       items: data.items,
       document_data: data,
+      guest_draft_key: "qabdh_document",
       subtotal: totals.subtotal,
       vat_amount: totals.vatAmount,
       total: totals.total,
       currency: data.currency,
       status: "draft",
-    });
+    }, { onConflict: "user_id,guest_draft_key" });
     if (!error) localStorage.setItem(DRAFT_OWNER_KEY, auth.user.id);
     setSaveStatus(
       error

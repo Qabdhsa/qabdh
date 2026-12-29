@@ -11,7 +11,7 @@ export async function generateGeminiText(
   const apiKey = process.env.GEMINI_API_KEY;
   if (!apiKey) return { ok: false, error: "not_configured" };
 
-  for (const model of ["gemini-2.5-flash", "gemini-2.0-flash"] as const) {
+  for (const model of ["gemini-3.5-flash-lite", "gemini-3.8-flash"] as const) {
     try {
       const response = await fetch(
         `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`,
@@ -24,7 +24,6 @@ export async function generateGeminiText(
               temperature: options.temperature ?? 0.2,
               maxOutputTokens: options.maxOutputTokens ?? 700,
               ...(options.json ? { responseMimeType: "application/json" } : {}),
-              ...(model === "gemini-2.5-flash" ? { thinkingConfig: { thinkingBudget: 0 } } : {}),
             },
           }),
           signal: AbortSignal.timeout(15000),

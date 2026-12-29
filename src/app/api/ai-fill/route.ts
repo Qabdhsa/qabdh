@@ -58,7 +58,7 @@ export async function POST(request: NextRequest) {
           role: "user",
           parts: [{
             text: `Parse this Saudi/GCC business request into strict JSON. The interface language is ${body.locale ?? "ar"}.
-Infer missing values conservatively. If no currency is stated, use SAR. Use professional payment terms.
+Infer missing values conservatively. If no currency is stated, use SAR. Use professional payment terms. Leave VAT disabled unless the request explicitly asks to include VAT.
 Request: ${prompt}`,
           }],
         }],
@@ -102,6 +102,9 @@ Request: ${prompt}`,
     if (!text) return NextResponse.json({ error: "AI returned no result" }, { status: 502 });
     const cleaned = text.replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/, "").trim();
     const parsed = JSON.parse(cleaned) as AIParsedDocument;
+    const mentionsVat = /\bvat\b|ضريبة(?:\s+القيمة\s+المضافة)?|الضريبة/iu.test(prompt);
+    const excludesVat = /\b(?:no|without)\s+vat\b|(?:بدون|بلا)\s*(?:ضريبة|الضريبة)|(?:\bvat\b|ضريبة).{0,12}0\s*%|0\s*%.{0,12}(?:\bvat\b|ضريبة)/iu.test(prompt);
+    parsed.vatEnabled = mentionsVat && !excludesVat;
     return NextResponse.json(parsed);
   } catch (error) {
     console.error("AI fill failed", error);

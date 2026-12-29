@@ -486,15 +486,25 @@ export function DocumentBuilder({ locale, aiEnabled = true, freeMonthlyExports =
     }
     localStorage.setItem(DRAFT_OWNER_KEY, auth.user.id);
 
-    const { error: profileError } = await supabase
-      .from("profiles")
-      .update({
-        business_name: data.sender.name.trim(),
-        logo_url: data.sender.logo || null,
-        iban: data.sender.iban.trim() || null,
-      })
-      .eq("id", auth.user.id);
-    if (profileError) console.error("Could not save sender profile", profileError);
+    let profileSaveFailed = false;
+    try {
+      const profileResponse = await fetch("/api/profile/sender", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          name: data.sender.name.trim(),
+          logo: data.sender.logo || null,
+          iban: data.sender.iban.trim(),
+        }),
+      });
+      if (!profileResponse.ok) {
+        profileSaveFailed = true;
+        console.error("Could not save sender profile", profileResponse.status);
+      }
+    } catch (error) {
+      profileSaveFailed = true;
+      console.error("Could not save sender profile", error);
+    }
 
     let clientError: Error | null = null;
     const clientName = data.client.name.trim();
@@ -529,7 +539,7 @@ export function DocumentBuilder({ locale, aiEnabled = true, freeMonthlyExports =
         if (clientSaveError) clientError = clientSaveError;
       }
     }
-    if (profileError || clientError) {
+    if (profileSaveFailed || clientError) {
       if (clientError) console.error("Could not save client to address book", clientError);
       setSaveStatus(
         locale === "ar"
